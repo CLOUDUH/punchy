@@ -10,7 +10,7 @@ import {createApp} from '../server.mjs'
 const now=Date.parse('2026-12-16T05:20:00Z')
 const task={
   name:'Test task',kind:'custom',url:'https://example.test/check',
-  enabled:true,times:['08:00','12:00','18:00'],days:[1,2,3,4,5,6,7],
+  enabled:true,jitter:0,times:['08:00','12:00','18:00'],days:[1,2,3,4,5,6,7],
   steps:[{type:'text',value:'Check in'}],success:'Complete {{date}}'
 }
 

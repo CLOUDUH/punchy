@@ -6,6 +6,12 @@
 !lan.mjs
 !bark.mjs
 !engine.mjs
+!sites.mjs
+!aliyun.mjs
+!community.mjs
+!iqiyi.mjs
+!dci.mjs
+!THIRD_PARTY_NOTICES
 !model.mjs
 !public/
 public/*

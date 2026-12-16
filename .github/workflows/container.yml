@@ -31,7 +31,8 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           export CHROME_PATH="$(command -v google-chrome)"
           test -x "$CHROME_PATH"
-          node --test tests/*.test.mjs
+          node --test --test-concurrency=3 tests/*.test.mjs
+          node scripts/portainer.mjs
       - name: Validate stacks and build the local image
         run: |
           docker compose -f compose.yaml config --quiet
@@ -61,11 +62,23 @@ jobs:
       - name: Check direct LAN access on a temporary private Docker network
         run: |
           docker network create --subnet 192.168.244.0/24 punchy-test
-          docker run --detach --name lan-test --network punchy-test --ip 192.168.244.10 punchy:local
+          fixture="$RUNNER_TEMP/punchy-fixture.json"
+          echo '{"V2EX":[{"cookie":"session=test-only-value"}],"FNNASCLUB":[{"cookie":"forum=test-only-value"}],"IQIYI":[{"cookie":"vip=test-only-value"}],"ALIYUN":[{"refresh_token":"test-only-value-1234"}]}' > "$fixture"
+          chmod 644 "$fixture"
+          docker run --detach --name lan-test --network punchy-test --ip 192.168.244.10 \
+            --mount "type=bind,source=$fixture,target=/run/dci/config.json,readonly" punchy:local
           base=http://192.168.244.10:8080
           curl --noproxy '*' -fsS --retry 8 --retry-connrefused --retry-delay 1 "$base/health"
-          curl --noproxy '*' -fsS -H "Origin: $base" -H 'X-Punchy: 1' -H 'Content-Type: application/json' \
-            --data '{}' "$base/api/state" > /dev/null
+          api() {
+            curl --noproxy '*' -fsS -H "Origin: $base" -H 'X-Punchy: 1' -H 'Content-Type: application/json' \
+              --data '{}' "$base/api/$1"
+          }
+          api add-sites | jq -e '.added == 4'
+          api add-sites | jq -e '.added == 0'
+          api state | jq -e '
+            (.dci | sort == ["aliyun","fnos","iqiyi","v2ex"]) and
+            ([.tasks[] | select(.source=="browser" and .enabled==false and .jitter==30)] | length == 4) and
+            (tostring | contains("test-only-value") | not)'
           test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' -H 'Host: example.org' "$base/")" = 403
 
           access() {

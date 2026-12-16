@@ -1,3 +1,4 @@
+import {sites,runners} from './sites.mjs'
 import { chromium } from 'playwright-core'
 import { BlockList, connect, isIP } from 'node:net'
 import { lookup } from 'node:dns/promises'
@@ -94,7 +95,7 @@ export async function postJSON(raw,object,accept) {
 
 // CONNECT keeps TLS, certificates and secure WebSockets end-to-end.
 // This filter complements, and cannot replace, the host's network policy.
-async function browserProxy(resolve) {
+async function browserProxy(resolve,v2proxy) {
   const sockets = new Set()
   const server = createServer(async (req,res)=>{
     function fail() {
@@ -129,6 +130,27 @@ async function browserProxy(resolve) {
     try {
       client.on('error',()=>client.destroy())
       const target = new URL('https://' + req.url)
+      if(v2proxy && ['v2ex.com','www.v2ex.com','edge.v2ex.com'].includes(target.hostname)) {
+        if(target.port || target.username || target.password || target.pathname!=='/')return client.destroy()
+        const tunnel=request({host:v2proxy.host,port:v2proxy.port,method:'CONNECT',agent:false,
+          path:target.hostname+':443',headers:{host:target.hostname+':443'}})
+        tunnel.setTimeout(12000,()=>tunnel.destroy())
+        tunnel.on('error',()=>client.destroy())
+        tunnel.on('connect',(response,upstream,extra)=>{
+          if(response.statusCode!==200 || client.destroyed || extra.length){
+            upstream.destroy();client.destroy();return
+          }
+          upstream.on('error',()=>client.destroy()).on('close',()=>client.destroy())
+          upstream.setTimeout(120000,()=>upstream.destroy())
+          client.on('close',()=>upstream.destroy())
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+          if(head.length)upstream.write(head)
+          client.pipe(upstream).pipe(client)
+        })
+        client.on('close',()=>tunnel.destroy())
+        tunnel.end()
+        return
+      }
       const address = await resolve(target.hostname)
       if (!address || client.destroyed) return client.destroy()
       const upstream = connect(Number(target.port || 443),address,()=>{
@@ -244,9 +266,10 @@ async function observe(page,task,day,{step,verify=false,timeout=8000,settle=0}={
     : '未找到唯一可用的目标，请检查登录、页面范围和步骤')
 }
 
-async function visit(page,url) {
+async function visit(page,url,builtin=false) {
   const response = await page.goto(url,{waitUntil:'domcontentloaded', timeout:30000})
   if (response?.status() === 401) return needLogin
+  if (builtin && response?.status()===403) return result('failed','站点拒绝访问（403），无法判断是否已登录。请先检查访问条件，勿反复登录。')
   if (!response?.ok()) return result('failed','页面无法访问，请检查网址、网络和登录状态')
 }
 
@@ -292,7 +315,11 @@ export class Engine {
     this.setup = setup
     this.now = now
   }
-  async open(task) {
+  async open(task,{automatic=false,dciState}={}) {
+    const builtin=Object.hasOwn(sites,task.kind)
+    const site=builtin?sites[task.kind]:null
+    ensure(!site || task.url===site.url,'内置站点地址不正确')
+    ensure(task.source!=='dci'||(automatic && builtin && dciState),'旧会话不可用于交互登录')
     ensure(!this.browser && !this.proxy, '浏览器正在使用', 409)
     ensure(/^[a-zA-Z0-9_-]+$/.test(task.id), '无效的任务编号')
     ensure(task.kind !== '115' || task.url === url115,'115 活动地址不正确')
@@ -301,17 +328,17 @@ export class Engine {
     try {
       await mkdir(this.profiles,{recursive:true,mode:0o700})
       this.file = join(this.profiles, task.id+'.json')
-      const storageState = await access(this.file).then(()=>this.file,e=>{
+      const storageState = dciState ? {cookies:dciState.cookies,origins:[]} : await access(this.file).then(()=>this.file,e=>{
         if (e.code !== 'ENOENT') throw e
       })
-      this.proxy = await browserProxy(this.resolve)
+      this.proxy = await browserProxy(this.resolve,task.kind==='v2ex'?dciState?.proxy:null)
       this.browser = await chromium.launch({
         executablePath, headless:true, timeout:30000, chromiumSandbox:process.platform !== 'linux',
         proxy:{server:this.proxy.url,bypass:'<-loopback>'},
         args:['--force-webrtc-ip-handling-policy=disable_non_proxied_udp','--disable-quic']
       })
       this.context = await this.browser.newContext({
-        storageState, locale:'zh-CN', viewport:desktop, timezoneId:task.kind === '115' ? 'Asia/Shanghai' : task.zone || 'Asia/Shanghai',
+        storageState, locale:'zh-CN', viewport:desktop, timezoneId:builtin || task.kind === '115' ? 'Asia/Shanghai' : task.zone || 'Asia/Shanghai',
         acceptDownloads:false, serviceWorkers:'block'
       })
       this.context.setDefaultTimeout(5000)
@@ -320,22 +347,31 @@ export class Engine {
       }))
       if (this.setup) await this.setup(this.context)
       const page = await this.context.newPage()
-      const failure = await visit(page,task.url)
-      if (failure?.status === 'failed') throw new Error(failure.message)
-      this.save = true
+      const failure = await visit(page,site && !automatic?site.loginUrl:task.url,builtin)
+      if (failure?.status === 'failed' && !builtin) throw new Error(failure.message)
+      this.save = !dciState && !(automatic && failure)
       return failure
     } catch (err) {
       await this.close().catch(()=>{})
       throw err
     }
   }
-  async run(task,{dry=false,day}={}) {
+  async run(task,{dry=false,day,dciState}={}) {
     const progress = { clicked:false }
     let outcome
     try {
-      const today = ()=>local(task.kind==='115' ? 'Asia/Shanghai' : task.zone || 'Asia/Shanghai',this.now()).day
+      const builtin=Object.hasOwn(sites,task.kind)
+      const today = ()=>local(builtin || task.kind==='115' ? 'Asia/Shanghai' : task.zone || 'Asia/Shanghai',this.now()).day
       day ||= today()
-      outcome = await this.open(task) || await execute(this.context.pages()[0],task,dry,day,progress,today)
+      outcome=await this.open(task,{automatic:true,dciState})
+      if(!outcome){
+        const page=this.context.pages()[0]
+        outcome=builtin ? await runners[task.kind](page,task,{dry,day,progress,today}) :
+          await execute(page,task,dry,day,progress,today)
+      }
+      if(dciState && outcome.status==='login'){
+        outcome=result('login','DCI 会话未通过登录检查。请核对旧任务状态，或暂停后改用独立浏览器登录。')
+      }
     } catch {
       outcome = progress.clicked ? unknown : result('failed','未完成页面检查，请检查网络、登录和操作规则')
     } finally {

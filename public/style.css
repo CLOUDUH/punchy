@@ -76,7 +76,11 @@ main.wrap{padding:32px 0 80px}
 .task{padding:24px 28px 19px;margin-bottom:18px}
 .line{gap:14px}
 .site{flex:none;display:grid;place-items:center;background:#e3f6ee;color:#07735a;width:46px;height:46px;border-radius:14px;font-size:21px;font-weight:700}
-.site.blue{background:#e8f1ff;color:#1868e2;font:bold italic 19px Arial;letter-spacing:-1.2px}
+.site-115{background:#e8f1ff;color:#1868e2;font:bold italic 19px Arial;letter-spacing:-1.2px}
+.site-v2ex{background:#eef0f3;color:#333d4e;font:700 18px Arial}
+.site-fnos{background:#e3f4ff;color:#1372ae;font:700 italic 22px Arial}
+.site-aliyun{background:#f0ebff;color:#7651d1}
+.site-iqiyi{background:#e6f8de;color:#29780d;font:700 18px Arial}
 .site .i{height:24px;width:24px}
 .name{flex:1;min-width:0}
 .name h2,.name span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -97,6 +101,8 @@ button.switch[aria-checked=true]{background:#07936c;justify-content:flex-end;pad
 .details .i{width:16px;height:16px}
 .details strong{font-weight:550;font-size:14px}
 .details small{background:#f2f6f6;border-radius:5px;padding:3px 6px}
+.details strong small{display:inline-block;white-space:nowrap}
+.details>div>small{background:none;padding:0;line-height:1.6}
 .hint,.warning{background:#f1f8f6;padding:10px 14px;border-radius:8px;color:#346759}
 .task .hint,.task .warning{margin:0 0 17px}
 .warning{color:#92471a;background:#fff4e7}
@@ -151,10 +157,24 @@ dialog::backdrop{background:#0c272957;backdrop-filter:blur(3px)}
 .modalhead,footer{padding:15px 24px;background:white;position:sticky;z-index:2}
 .modalhead{justify-content:space-between;gap:10px;top:0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 footer{bottom:0;border-top:1px solid var(--line)}
-.choices{display:grid;gap:14px;padding:24px}
-.choices button{height:auto;min-height:89px;text-align:left;padding:14px;gap:12px;white-space:normal;justify-content:start}
+dialog.picker{width:674px}
+.choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:24px}
+.choices button{height:auto;min-height:86px;text-align:left;padding:14px;gap:12px;white-space:normal;justify-content:start}
 .choices small{display:block;margin-top:4px}
 .choices button>.i{margin-left:auto}
+.add-sites{display:flex;align-items:center;gap:15px;background:#f8fbfa;padding:16px 24px;border-top:1px solid var(--line)}
+.add-sites p{margin:0}
+.source-panel{margin-top:18px}
+.source-identity{display:flex;gap:13px;align-items:center}
+.source-identity small{display:block;overflow-wrap:anywhere}
+.source-panel code{overflow-wrap:anywhere}
+.source-panel .inline{line-height:1.6}
+.source-panel .inline input{flex:none}
+.delay{background:#f2f8f6;border-radius:9px;margin-top:15px;padding:12px 15px}
+.delay label{flex-direction:row;justify-content:space-between;align-items:center;margin:0}
+.delay input{width:90px;height:36px}
+.delay output{display:block;font-size:13px;line-height:1.6;margin-top:7px;color:#276352}
+.delay output:empty{display:none}
 dialog.editor{width:630px}
 .body{padding:4px 25px 25px}
 .body h3{margin:22px 0 12px}
@@ -210,7 +230,7 @@ dialog.viewer{width:min(1050px,96vw)}
   .search{order:3;width:100%}.search input{width:100%}
   .filters button{padding:0 10px;font-size:13px}
   .task{padding:17px}
-  .line{gap:9px}.site{width:37px;height:37px;border-radius:10px}.site.blue{font-size:16px}
+  .line{gap:9px}.site{width:37px;height:37px;border-radius:10px}.site-115{font-size:16px}
   .name span{font-size:12px}
   .details{padding:19px 0;gap:14px 9px;grid-template-columns:1.08fr 1fr}
   .details>div{gap:4px}.details strong{font-size:13px}.details small{font-size:11px;padding:0}
@@ -223,7 +243,12 @@ dialog.viewer{width:min(1050px,96vw)}
   .preferences .block{padding:18px}
   .bark-events label.inline{padding:10px 8px;gap:7px;flex-wrap:wrap}
   .preferences .actions{gap:8px;justify-content:flex-start}
-  .body,.choices{padding:5px 15px 15px}.choices{padding-top:15px}
+  .body,.choices{padding:5px 15px 15px}.choices{grid-template-columns:1fr;gap:8px;padding-top:15px}
+  .choices button{min-height:64px;padding:10px 12px}
+  .choices small{margin-top:1px}
+  .add-sites{display:grid;padding:14px 16px;gap:10px}
+  .delay{padding:11px}
+  .delay input{width:74px}
   .modalhead,footer{padding:12px 15px}
   .pair{gap:10px}.pair label{min-width:0}
   .pair input{width:100%;padding:0 3px}

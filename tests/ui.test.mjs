@@ -1,14 +1,14 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {chromium} from 'playwright-core'
-import {mkdtemp,rm} from 'node:fs/promises'
+import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {once} from 'node:events'
 import {createApp} from '../server.mjs'
 import {Engine} from '../engine.mjs'
 
-test('dashboard: direct LAN access, custom task, interactive login, check, click, history, mobile and settings', {timeout:90000}, async t=>{
+test('dashboard: LAN, custom and built-in tasks, login, DCI, scheduling, history, mobile and settings', {timeout:90000}, async t=>{
   const dir=await mkdtemp(join(tmpdir(),'punchy-ui-'))
   const engine=new Engine(dir,{setup:context=>context.route('**/*',route=>route.fulfill({
     contentType:'text/html; charset=utf-8',body:`<button id="auth" onclick="localStorage.login=1; location.reload()">登录</button>
@@ -16,12 +16,19 @@ test('dashboard: direct LAN access, custom task, interactive login, check, click
     <script>if(localStorage.check) document.body.textContent="今日已签到";else document.getElementById(localStorage.login?'auth':'sign').remove()</script>`
   }))})
   const pushes=[]
-  const app=createApp(dir,engine,async(url,payload)=>{pushes.push({url,payload});return true})
-  t.after(async()=>{await app.stop();await rm(dir,{recursive:true,force:true})})
+  const dciPath=join(dir,'fake.json'), token='TestOnlyTemporaryToken123456'
+  await writeFile(dciPath,JSON.stringify({V2EX:[{cookie:'foo=bar;'}],ALIYUN:[{refresh_token:token}]}))
+  const app=createApp(dir,engine,async(url,payload)=>{pushes.push({url,payload});return true},{dciPath})
+  let browser
+  // Close the polling page and any speculative Chromium connections before the HTTP server.
+  t.after(async()=>{
+    await browser?.close()
+    await app.stop()
+    await rm(dir,{recursive:true,force:true})
+  })
   app.server.listen(0,'127.0.0.1')
   await once(app.server,'listening')
-  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'})
-  t.after(()=>browser.close())
+  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'})
   const page=await browser.newPage({viewport:{width:1350,height:850}})
   page.setDefaultTimeout(12000)
   const errors=[],requests=[]
@@ -30,8 +37,9 @@ test('dashboard: direct LAN access, custom task, interactive login, check, click
   page.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
   page.on('dialog',d=>d.accept())
   const click=name=>page.getByRole('button',{name,exact:true}).click()
+  const newTask=()=>page.locator('.heading [data-action=new]').click()
   const fill=(name,v)=>page.locator('[name="'+name+'"]').fill(v)
-  const snap=async(name)=>{if(process.env.PREVIEW_DIR)await page.screenshot({path:join(process.env.PREVIEW_DIR,name+'.png'),fullPage:true})}
+  const snap=async(name,fullPage=true)=>{if(process.env.PREVIEW_DIR)await page.screenshot({path:join(process.env.PREVIEW_DIR,name+'.png'),fullPage})}
   await page.goto('http://127.0.0.1:'+app.server.address().port)
   await page.locator('.hero').waitFor()
   assert.equal(await page.locator('.lan').innerText(),'仅限局域网')
@@ -42,8 +50,25 @@ test('dashboard: direct LAN access, custom task, interactive login, check, click
   await page.setViewportSize({width:390,height:844})
   await page.waitForTimeout(350)
   await snap('mobile')
-  await click('新建任务')
+  await newTask()
+  const dialog=page.locator('dialog')
+  const jitter=dialog.locator('[name=jitter]')
+  const preview=dialog.locator('#windowPreview')
+  const fits=()=>dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)
+  assert.equal(await dialog.locator('.choices button').count(),6)
+  assert.ok(await fits())
+  await snap('picker-mobile',false)
   await page.getByText('通用网页').click()
+  assert.equal(await jitter.inputValue(),'30')
+  assert.match(await preview.innerText(),/08:30–09:00/)
+  await click('添加时间')
+  await page.locator('#times input').last().fill('23:55')
+  assert.match(await preview.innerText(),/08:30–08:34、23:55–23:59/)
+  await page.locator('[data-action=removeTime]').last().click()
+  await jitter.fill('181')
+  assert.equal(await jitter.evaluate(el=>el.validity.valid),false)
+  await jitter.fill('0')
+  assert.match(await preview.innerText(),/08:30$/)
   await fill('name','示例站点')
   await fill('url','https://checkin.test/')
   await fill('success','今日已签到')
@@ -122,8 +147,118 @@ test('dashboard: direct LAN access, custom task, interactive login, check, click
   assert.equal(await bark.locator('.test').isDisabled(),true)
   await click('任务看板')
   await task.getByRole('button',{name:'编辑',exact:true}).click()
+  assert.equal(await jitter.inputValue(),'0')
   await click('删除任务')
   await task.waitFor({state:'detached'})
+
+  await newTask()
+  await snap('picker',false)
+  await dialog.locator('[data-kind="115"]').click()
+  assert.equal(await jitter.inputValue(),'30')
+  assert.match(await preview.innerText(),/08:30–09:00.*22:30–23:00/)
+  await click('取消')
+  await newTask()
+  const add=dialog.locator('[data-action=addSites]')
+  const source=dialog.locator('[name=source]')
+  const card=kind=>page.locator('.task:has(.site-'+kind+')')
+  const edit=kind=>card(kind).locator('[data-action=edit]').click()
+  assert.match(await add.innerText(),/4/)
+  await dialog.locator('[data-kind=v2ex]').click()
+  assert.equal(await dialog.locator('#steps, [name=url]').count(),0)
+  assert.equal(await source.inputValue(),'browser')
+  assert.match(await dialog.innerText(),/办公电脑/)
+  assert.match(await dialog.innerText(),/北京时间/)
+  await fill('name','论坛试验任务')
+  await jitter.fill('17')
+  await click('保存任务')
+  const v2ex=card('v2ex')
+  await v2ex.locator('[data-action=open]').waitFor()
+  assert.match(await v2ex.innerText(),/08:30–08:47/)
+  await edit('v2ex')
+  assert.equal(await jitter.inputValue(),'17')
+  await source.selectOption('dci')
+  assert.match(await dialog.innerText(),/局域网 HTTP 代理/)
+  await click('保存任务')
+  await v2ex.getByText(/· DCI/).waitFor()
+  assert.equal(await v2ex.locator('[data-action=open]').count(),0)
+  assert.ok(await v2ex.locator('[data-action=dry]').isEnabled())
+  await newTask()
+  assert.match(await add.innerText(),/3/)
+  await add.click()
+  await card('iqiyi').waitFor()
+  assert.equal(await v2ex.count(),1)
+  assert.match(await v2ex.innerText(),/论坛试验任务/)
+  for(const kind of ['v2ex','aliyun','fnos','iqiyi']){
+    assert.equal(await card(kind).locator('[role=switch]').getAttribute('aria-checked'),'false')
+    if(kind!=='v2ex') assert.match(await card(kind).innerText(),/独立浏览器/)
+  }
+  await snap('sites')
+  await newTask()
+  assert.ok(await add.isDisabled())
+  await page.keyboard.press('Escape')
+  await edit('iqiyi')
+  assert.equal(await source.locator('[value=dci]').count(),0)
+  assert.match(await dialog.innerText(),/2025 年 4 月 1 日/)
+  assert.equal(await jitter.inputValue(),'30')
+  assert.equal(await dialog.locator('[name=time]').inputValue(),'08:30')
+  assert.equal(await dialog.locator('[name=end]').inputValue(),'')
+  await click('取消')
+
+  await edit('aliyun')
+  await source.selectOption('dci')
+  const consent=dialog.locator('[name=dciConsent]')
+  assert.equal(await consent.evaluate(el=>el.validity.valueMissing),true)
+  assert.match(await dialog.innerText(),/旧令牌可能失效/)
+  assert.doesNotMatch(await page.content(),/TestOnlyTemporaryToken|foo=bar/)
+  await snap('site-editor',false)
+  await click('取消')
+  await page.setViewportSize({width:375,height:812})
+  await edit('aliyun')
+  assert.equal(await source.inputValue(),'browser')
+  await source.selectOption('dci')
+  assert.ok(await fits())
+  await snap('site-editor-mobile',false)
+  await consent.check()
+  await click('保存任务')
+  const ali=card('aliyun')
+  await ali.getByText(/· DCI/).waitFor()
+  assert.equal(await ali.locator('[data-action=open]').count(),0)
+  assert.equal(await page.evaluate(()=>document.body.scrollWidth),375)
+  await snap('sites-mobile')
+
+  // Exercise consent checks without invoking any live service or enabling the scheduler.
+  const actions=[]
+  await page.route('**/api/run',route=>{
+    actions.push(route.request().postDataJSON())
+    return route.fulfill({json:{status:'ready',message:'本地验证完成'}})
+  })
+  await page.route('**/api/toggle',route=>{
+    actions.push(route.request().postDataJSON())
+    return route.fulfill({json:{ok:true}})
+  })
+  for(const key of ['dry','run']){
+    await ali.locator('[data-action='+key+']').click()
+    await click('知道了')
+  }
+  const toggled=page.waitForResponse('**/api/toggle')
+  await ali.locator('[data-action=toggle]').click()
+  await toggled
+  assert.deepEqual(actions.map(a=>a.dciConsent),[false,true,true])
+
+  // Simulate an enabled card without persisting an active job or contacting a provider.
+  const simulated=await page.evaluate(async()=> (await fetch('/api/state',{
+    method:'POST',headers:{'x-punchy':'1','content-type':'application/json'},body:'{}'
+  })).json())
+  const sample=simulated.tasks.find(t=>t.kind==='aliyun')
+  sample.enabled=true
+  Object.assign(sample.plan,{today:true,status:'pending',actualTimes:['08:43']})
+  await page.route('**/api/state',route=>route.fulfill({json:simulated}))
+  await page.reload()
+  await ali.getByText('今日计划 08:43').waitFor()
+  await edit('aliyun')
+  assert.ok(await source.isDisabled())
+  assert.match(await dialog.innerText(),/请先暂停任务/)
+  await click('取消')
   assert.deepEqual(requests.filter(path=>/^\/api\/(auth|login|logout|password)$/.test(path)),[])
   assert.deepEqual(errors,[])
 })

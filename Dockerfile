@@ -10,7 +10,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
-COPY *.mjs ./
+COPY *.mjs THIRD_PARTY_NOTICES ./
 COPY public/ ./public/
 
 ENV NODE_ENV=production CHROME_PATH=/usr/bin/chromium
