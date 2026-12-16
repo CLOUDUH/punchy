@@ -17,6 +17,7 @@ const paths={
   world:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-9 9 0 18 9-9 0-18',
   back:'M20 12H4l7-7M4 12l7 7', reload:'M20 10a8 8 0 1 0 0 5M20 4v6h-6',
   lan:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
+  bell:'M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3zM10 21h4',
   list:'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11'
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
@@ -60,7 +61,8 @@ function render() {
   v.innerHTML=`<section class="hero"><div class="stamp">${icon('calendar')}${date.getUTCFullYear()} 年 ${date.getUTCMonth()+1} 月 ${date.getUTCDate()} 日　星期${week[(date.getUTCDay()+6)%7]}</div>
     <div class="score"><strong>${done}</strong><span>/ ${today.length}</span>今日已完成</div>
     <div class="legend"><span>待执行 <b>${today.length-done-failed}</b></span><span>需关注 <b>${failed}</b></span><span>已暂停 <b>${state.tasks.filter(t=>!t.enabled).length}</b></span></div></section>
-    ${state.notice?.ok===false?'<p class="warning">最近一次通知投递失败，请前往系统设置检查 Webhook。</p>':''}
+    ${state.notice?.ok===false?'<p class="warning">最近一次 Webhook 投递失败，请前往系统设置检查通知地址。</p>':''}
+    ${state.bark.notice?.ok===false?'<p class="warning">最近一次 Bark 推送失败，请前往系统设置检查推送链接。</p>':''}
     <div class="heading"><h1>打卡任务 <small>${state.tasks.length}</small></h1><div class="search">${icon('search')}<input id="q" placeholder="搜索任务" aria-label="搜索任务" value="${esc(query)}"></div>
     ${action('new','新建任务','plus','primary')}</div>
     <div class="filters">${Object.entries({all:'全部',enabled:'已启用',issue:'需关注',paused:'已暂停'}).map(([k,v])=>action('filter',v,'',k===filter?'chosen':'',`data-filter="${k}"`)).join('')}</div>
@@ -104,24 +106,114 @@ function historyView(v){
 function options(obj,selected){
   return Object.entries(obj).map(([k,v])=>`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(v)}</option>`).join('')
 }
+const barkEvents={success:['打卡成功','含当天已打卡'],failed:['打卡失败','含需人工核对的结果'],login:['登录失效','网站要求重新登录或验证']}
 function settings(v) {
+  v.innerHTML=`<div class="heading"><h1>系统设置</h1></div><section class="columns preferences">
+    <form class="panel block" id="access"></form><form class="panel block" id="bark"></form>
+    <form class="panel block" id="preferences"></form></section>`
+  accessPanel($('#access'))
+  barkPanel($('#bark'))
+  generalPanel($('#preferences'))
+}
+// Reload just the saved panel so editing a second form never discards unsaved input.
+async function savePanel(form,path,body,renderPanel,message) {
+  await api(path,body)
+  const updated=await api('state')
+  if(!form.isConnected)return
+  state=updated
+  renderPanel(form)
+  note(message)
+}
+function accessPanel(form) {
+  const {client,ranges,automatic}=state.access
+  form.innerHTML=`<div class="setting-title">${icon('lan')}<h2>局域网访问</h2><span class="badge done">${automatic?'自动识别':'自定义范围'}</span></div>
+    <div class="access-summary">
+      <div>当前设备 IP<strong>${esc(client)}</strong></div>
+      <div>当前允许范围<strong>${esc(ranges.join('、')||'本机回环')}</strong></div>
+    </div>
+    <fieldset class="access-mode"><legend>访问方式</legend>
+      <label><input type="radio" name="mode" value="auto" ${automatic?'checked':''}><span>自动识别</span></label>
+      <label><input type="radio" name="mode" value="custom" ${automatic?'':'checked'}><span>自定义 IP 段</span></label>
+    </fieldset>
+    <p class="automatic">自动允许与主机内网 IPv4 前三段相同的设备（/24）。主机地址变化时，允许范围随之调整。</p>
+    <div class="custom-ranges">
+      <label>允许访问的 IP 段<textarea name="ranges" rows="3" spellcheck="false" placeholder="192.168.1.0/24&#10;10.0.0.20-10.0.0.35&#10;172.16.1.8" required>${automatic?'':esc(ranges.join('\n'))}</textarea></label>
+      <p>仅支持内网 IPv4。可填 CIDR、起止地址或单个 IP，多条用逗号或换行分隔。请包含当前设备的 IP。</p>
+    </div>
+    <p class="warning">允许范围内的设备都能管理任务和使用网站登录状态。若 NAT 改写了来源 IP，请先用防火墙限制访问。</p>
+    <div class="actions"><button class="primary">保存访问范围</button></div>`
+  const {mode,ranges:field}=form.elements
+  const change=()=>{
+    const auto=mode.value==='auto'
+    form.querySelector('.automatic').hidden=!auto
+    form.querySelector('.custom-ranges').hidden=auto
+    field.disabled=auto
+  }
+  form.onchange=change
+  change()
+  form.onsubmit=submit(async b=>{
+    const ranges=b.mode==='custom'?field.value.trim():''
+    if(b.mode==='custom'&&!ranges)throw Error('请填写允许访问的 IP 段，或选择自动识别')
+    await savePanel(form,'access',{ranges},accessPanel,'访问范围已保存')
+  })
+}
+function delivery(notice,channel){
+  if(!notice)return ''
+  const time=new Date(notice.at).toLocaleString('zh-CN',{hour12:false})
+  return `<p class="${notice.ok?'hint':'warning'}">${esc(time)} · ${channel}${notice.ok?' 已响应':' 发送失败，请检查链接后重试'}</p>`
+}
+function barkPanel(form) {
+  const {hasUrl,events,notice}=state.bark
+  const enabled=hasUrl&&events.length
+  form.innerHTML=`<div class="setting-title">${icon('bell')}<h2>Bark 推送</h2><span class="badge ${enabled?'done':''}">${enabled?'已开启':'未开启'}</span></div>
+    <label>Bark 推送链接<input name="url" type="password" autocomplete="off" spellcheck="false" placeholder="${hasUrl?'已保存，留空沿用原链接':'https://api.day.app/KEY'}"></label>
+    <p>粘贴 Bark App 中的公网 HTTPS 链接。保存后隐藏设备密钥，测试只使用已保存的链接。</p>
+    <fieldset class="bark-events"><legend>通知选项</legend>
+      ${Object.entries(barkEvents).map(([value,[title,desc]])=>`<label class="inline"><input type="checkbox" name="events" value="${value}" ${events.includes(value)?'checked':''}>${title}<small>${desc}</small></label>`).join('')}
+    </fieldset>
+    <p>仅在手动或定时执行时推送，检查状态不会推送。全部取消可暂停推送。</p>
+    ${hasUrl?'<label class="inline"><input type="checkbox" name="clear">删除链接并关闭 Bark 推送</label>':''}
+    <div role="status" class="delivery">${delivery(notice,'Bark')}</div>
+    <div class="actions"><button class="primary">保存推送</button><button type="button" class="test" ${hasUrl?'':'disabled'}>测试推送</button></div>`
+  const test=form.querySelector('.test')
+  form.oninput=()=>{
+    const clear=!!form.elements.clear?.checked
+    form.elements.url.disabled=clear
+    form.querySelector('fieldset').disabled=clear
+    test.disabled=!hasUrl||clear||!!form.elements.url.value
+  }
+  form.onsubmit=submit(async b=>{
+    const events=b.clear?[]:new FormData(form).getAll('events')
+    await savePanel(form,'bark',{url:b.url?.trim()||'',clear:!!b.clear,events},barkPanel,'Bark 推送设置已保存')
+  })
+  test.onclick=async()=>{
+    test.disabled=true
+    const result=form.querySelector('.delivery')
+    result.textContent='正在发送测试推送…'
+    try{
+      await api('bark/test')
+      result.innerHTML='<p class="hint">Bark 已响应，请在设备上查看测试推送。</p>'
+    }catch(e){
+      result.innerHTML=`<p class="warning">Bark 测试失败 · ${esc(e.message)}</p>`
+    }finally{form.oninput()}
+  }
+}
+function generalPanel(form) {
   const s=state.settings
-  v.innerHTML=`<div class="heading"><h1>系统设置</h1></div><section class="columns">
-    <form class="panel block" id="preferences"><h2>调度与通知</h2>
-    <label>默认时区<select name="zone">${options(Object.fromEntries([...new Set([s.zone,'Asia/Shanghai','UTC',...Intl.supportedValuesOf('timeZone')])].map(z=>[z,z])),s.zone)}</select></label>
+  form.innerHTML=`<div class="setting-title">${icon('clock')}<h2>调度与 Webhook</h2></div>
+    <div class="general-fields">
+      <label>默认时区<select name="zone">${options(Object.fromEntries([...new Set([s.zone,'Asia/Shanghai','UTC',...Intl.supportedValuesOf('timeZone')])].map(z=>[z,z])),s.zone)}</select></label>
+      <label>Webhook 通知范围<select name="notify">${options({off:'关闭通知',error:'仅异常时',all:'所有执行结果'},s.notify)}</select></label>
+      <label>HTTPS Webhook<input type="password" name="hook" autocomplete="off" placeholder="${s.hasHook?'已保存，留空沿用原地址':'https://…'}"></label>
+    </div>
     <p>115 使用北京时间。其他任务按默认时区运行，保存后生效。</p>
-    <label>通知范围<select name="notify">${options({off:'关闭通知',error:'仅异常时',all:'所有执行结果'},s.notify)}</select></label>
-    <label>HTTPS Webhook<input type="password" name="hook" autocomplete="off" placeholder="${s.hasHook?'已保存，留空沿用原地址':'https://…'}"></label>
-    <p>向公网地址 POST JSON，字段为 title、body 和 status。内容含任务名称和执行结果。测试使用已保存的地址。</p>
+    <p>Webhook 与 Bark 独立发送。向公网地址 POST JSON，字段为 title、body 和 status。测试使用已保存的地址。</p>
     ${s.hasHook?'<label class="inline"><input type="checkbox" name="clear">清除地址并关闭通知</label>':''}
-    <div class="actions"><button class="primary">保存设置</button>${action('test','发送测试','','',s.hasHook?'':'disabled')}</div></form>
-    <aside class="panel block"><h2>局域网访问</h2>
-    <p>仅允许与主机内网 IPv4 前三段相同的设备直连（/24）。请勿使用反向代理、内网穿透或公网端口转发。</p>
-    <p class="hint">当前访问地址　<strong>${esc(location.origin)}</strong></p>
-    <p class="warning">能访问此端口的设备都可以管理任务和使用网站登录状态。请用防火墙限制访问，仅放行可信设备。</p></aside></section>`
-  $('#preferences').onsubmit=submit(async b=>{
+    ${delivery(state.notice,'Webhook')}
+    <div class="actions"><button class="primary">保存设置</button>${action('test','发送测试','','',s.hasHook?'':'disabled')}</div>`
+  form.onsubmit=submit(async b=>{
     if(b.clear) b.notify='off'
-    await api('settings',b);await refresh();note('设置已保存')
+    await savePanel(form,'settings',b,generalPanel,'设置已保存')
   })
 }
 function submit(callback) {
@@ -208,7 +300,7 @@ async function refresh(auto=false) {
   const id=++refreshId
   const data=await api('state')
   if(id!==refreshId||auto&&(modal.open||tab==='settings'||document.activeElement?.matches('input,select,button:active')))return
-  if(auto && $('.online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.busy,data.notice,data.now,data.history[0]])===JSON.stringify([state.tasks,state.busy,state.notice,state.now,state.history[0]]))return
+  if(auto && $('.online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.busy,data.notice,data.bark.notice,data.now,data.history[0]])===JSON.stringify([state.tasks,state.busy,state.notice,state.bark.notice,state.now,state.history[0]]))return
   state=data;render()
 }
 async function run(t,dry){

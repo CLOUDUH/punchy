@@ -52,7 +52,7 @@ export async function publicURL(raw) {
 
 // Deliver once without following redirects or resolving the hostname again.
 // Keep the original hostname in the request for TLS certificate verification.
-export async function postJSON(raw,object) {
+export async function postJSON(raw,object,accept) {
   try {
     const url = new URL(raw)
     if (url.protocol !== 'https:' || url.username || url.password) return false
@@ -66,9 +66,25 @@ export async function postJSON(raw,object) {
         method:'POST', agent:false, signal,
         lookup:(_,options,done)=>options.all ? done(null,[{address,family}]) : done(null,address,family),
         headers:{'Content-Type':'application/json','Content-Length':body.length}
-      },res=>{
-        ok(res.statusCode >= 200 && res.statusCode < 300)
-        res.destroy()
+      },async res=>{
+        const success = res.statusCode >= 200 && res.statusCode < 300
+        if (!success || !accept) {
+          ok(success)
+          res.destroy()
+          return
+        }
+        // Providers that report application errors in a 2xx JSON response.
+        // Never return or log the raw response, which may echo credentials.
+        try {
+          const chunks = []
+          let size = 0
+          for await (const chunk of res) {
+            size += chunk.length
+            if (size > 8192) return ok(false)
+            chunks.push(chunk)
+          }
+          ok(accept(JSON.parse(Buffer.concat(chunks).toString('utf8'))) === true)
+        } catch { ok(false) }
       })
       req.on('error',()=>ok(false))
       req.end(body)

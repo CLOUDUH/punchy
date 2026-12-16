@@ -18,8 +18,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      PUNCHY_LAN_IP: "127.0.0.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,13 +61,24 @@ jobs:
       - name: Check direct LAN access on a temporary private Docker network
         run: |
           docker network create --subnet 192.168.244.0/24 punchy-test
-          docker run --detach --name lan-test --network punchy-test --ip 192.168.244.10 \
-            -e PUNCHY_LAN_IP=192.168.244.10 punchy:local
+          docker run --detach --name lan-test --network punchy-test --ip 192.168.244.10 punchy:local
           base=http://192.168.244.10:8080
           curl --noproxy '*' -fsS --retry 8 --retry-connrefused --retry-delay 1 "$base/health"
           curl --noproxy '*' -fsS -H "Origin: $base" -H 'X-Punchy: 1' -H 'Content-Type: application/json' \
             --data '{}' "$base/api/state" > /dev/null
           test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' -H 'Host: example.org' "$base/")" = 403
+
+          access() {
+            curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -H "Origin: $base" \
+              -H 'X-Punchy: 1' -H 'Content-Type: application/json' --data "$1" "$base/api/access"
+          }
+          test "$(access '{"ranges":"10.0.0.0/8"}')" = 400
+          test "$(access '{"ranges":"192.168.244.1"}')" = 200
+          docker run --rm --network punchy-test --ip 192.168.244.11 punchy:local node -e \
+            "fetch('$base/').then(r => require('node:assert/strict').equal(r.status,403))"
+          docker exec lan-test node server.mjs --reset-access
+          docker run --rm --network punchy-test --ip 192.168.244.12 punchy:local node -e \
+            "fetch('$base/').then(r => require('node:assert/strict').equal(r.status,200))"
 
   publish:
     needs: test

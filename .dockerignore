@@ -4,6 +4,7 @@
 !package-lock.json
 !server.mjs
 !lan.mjs
+!bark.mjs
 !engine.mjs
 !model.mjs
 !public/

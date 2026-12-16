@@ -1,7 +1,8 @@
 import {createServer} from 'node:http'
 import {readFileSync,writeFileSync,rmSync,mkdirSync,existsSync,renameSync} from 'node:fs'
 import {randomBytes} from 'node:crypto'
-import {lanPolicy} from './lan.mjs'
+import {lanPolicy,parseRanges} from './lan.mjs'
+import {normalizeBark,sendBark,classifyBark} from './bark.mjs'
 import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {Engine,postJSON} from './engine.mjs'
@@ -11,8 +12,7 @@ const token=()=>randomBytes(24).toString('hex')
 const labels={success:'已完成',already:'已打卡',login:'需要登录',failed:'执行失败',unknown:'请人工核对'}
 const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
 
-export function createApp(dir,engine=new Engine(dir),address='') {
-  const allowed=lanPolicy(address)
+export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark) {
   mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'db.json')
   const fresh=!existsSync(file)
@@ -20,6 +20,9 @@ export function createApp(dir,engine=new Engine(dir),address='') {
     settings:{zone:'Asia/Shanghai',notify:'off',hook:''},notice:null,
     tasks:local('Asia/Shanghai').day<='2027-02-19'?[preset()]:[],history:[]
   } : JSON.parse(readFileSync(file,'utf8'))
+  data.ranges ??= []
+  let allowed=lanPolicy(data.ranges)
+  data.bark ??= {url:'',events:[],notice:null}
   const save=()=>{
     const tmp=file+'.tmp'
     writeFileSync(tmp,JSON.stringify(data),{mode:0o600,flush:true})
@@ -47,6 +50,28 @@ export function createApp(dir,engine=new Engine(dir),address='') {
     const {hook}=data.settings
     ensure(hook && await postJSON(hook,{title,body,status}),'通知服务未返回成功状态')
   }
+  async function pushBark(title,body) {
+    const channel=data.bark
+    let ok=false
+    try { ok=!!(channel.url && await deliverBark(channel.url,{title,body})) }
+    catch { /* Never log a URL containing a device key. */ }
+    if(data.bark===channel) {
+      channel.notice={ok,at:Date.now()}
+      save()
+    }
+    return ok
+  }
+  async function announce(t,entry) {
+    const {status}=entry
+    const title='Punchy · '+labels[status]
+    const body=t.name+' · '+entry.day+' '+entry.time+'\n'+entry.message
+    const jobs=[]
+    if(data.settings.notify==='all' || (data.settings.notify==='error' && !['already','success'].includes(status))) {
+      jobs.push(notify(title,body,status).then(()=>persistNotice(true),()=>persistNotice(false)))
+    }
+    if(data.bark.url && data.bark.events.includes(classifyBark(status))) jobs.push(pushBark(title,body))
+    await Promise.all(jobs)
+  }
   async function execute(t,trigger) {
     ensure(!busy && !stopping,'浏览器正在使用，请稍后再试',409)
     const p=plan(t,data.settings)
@@ -65,10 +90,7 @@ export function createApp(dir,engine=new Engine(dir),address='') {
       Object.assign(entry,{status:result.status,message:result.message})
       record(t,entry)
       save()
-      if(!dry && (data.settings.notify==='all' || (data.settings.notify==='error' && !['already','success'].includes(entry.status)))) {
-        try { await notify('Punchy · '+labels[entry.status],t.name+' · '+entry.day+' '+entry.time+'\n'+entry.message,entry.status);persistNotice(true) }
-        catch { persistNotice(false) }
-      }
+      if(!dry) await announce(t,entry)
       return entry
     } finally {busy=null}
   }
@@ -100,7 +122,7 @@ export function createApp(dir,engine=new Engine(dir),address='') {
       res.end(type==='application/json'?JSON.stringify(obj):obj)
     }
     try {
-      ensure(allowed(req),'仅限主机所在的局域网 /24 网段直连。请检查 PUNCHY_LAN_IP、访问地址和代理设置。',403)
+      ensure(allowed(req),'仅允许授权的内网设备通过局域网 IPv4 直接访问，请检查来源地址、网段及代理。',403)
       const path=req.url
       if(req.method==='GET' && path==='/health') return send({ok:true})
       if(req.method==='GET' && Object.hasOwn(staticTypes,path)) {
@@ -112,14 +134,42 @@ export function createApp(dir,engine=new Engine(dir),address='') {
       let body
       try {body=JSON.parse(Buffer.concat(buf).toString())} catch {}
       ensure(body && typeof body==='object','无效请求')
+      ensure(allowed(req),'访问范围已更改',403)
       // The cookie only isolates an open interactive website window between devices.
       const sid=req.headers.cookie?.match(/(?:^|;\s*)punchy_view=([0-9a-f]{48})(?:;|$)/)?.[1]
       const own=!!live && live.sid===sid && live.peer===req.socket.remoteAddress
       if(path==='/api/state'){
         const {hook,...settings}=data.settings
-        return send({settings:{...settings,hasHook:!!hook},notice:data.notice,
+        const {url,events,notice}=data.bark
+        return send({access:allowed.describe(req),bark:{hasUrl:!!url,events,notice},settings:{...settings,hasHook:!!hook},notice:data.notice,
           tasks:data.tasks.map(t=>({...t,plan:plan(t,settings)})),history:data.history,
           now:local(settings.zone),busy,own,template:preset()})
+      }
+      if(path==='/api/access'){
+        const ranges=parseRanges(body.ranges)
+        const next=lanPolicy(ranges)
+        ensure(next(req),'新规则会阻止当前设备访问，请保留当前来源 IP 或所在网段')
+        const previous=data.ranges
+        data.ranges=ranges
+        try {save()} catch(err){data.ranges=previous;throw err}
+        allowed=next
+        return send({ok:true,access:allowed.describe(req)})
+      }
+      if(path==='/api/bark'){
+        const {events}=body
+        ensure(Array.isArray(events) && events.every(e=>['success','failed','login'].includes(e)),'请检查 Bark 通知选项')
+        const previous=data.bark
+        const url=body.clear===true?'':body.url?normalizeBark(body.url):previous.url
+        const enabled=body.clear===true?[]:[...new Set(events)]
+        ensure(url || !enabled.length,'请先填写 Bark 推送链接')
+        data.bark={url,events:enabled,notice:url===previous.url?previous.notice:null}
+        try {save()} catch(err){data.bark=previous;throw err}
+        return send({ok:true})
+      }
+      if(path==='/api/bark/test'){
+        ensure(data.bark.url,'请先保存 Bark 推送链接')
+        ensure(await pushBark('Punchy · 测试通知','Bark 推送已连接'),'Bark 未确认送达，请检查已保存的链接、设备密钥和网络')
+        return send({ok:true})
       }
       if(path==='/api/settings'){
         const zone=clean(body.zone,80)
@@ -199,9 +249,16 @@ export function createApp(dir,engine=new Engine(dir),address='') {
 }
 if(process.argv[1] && fileURLToPath(import.meta.url)===resolve(process.argv[1])) {
   process.umask(0o077)
-  const address=process.env.PUNCHY_LAN_IP || ''
-  const app=createApp(process.env.DATA_DIR||'/data',undefined,address)
-  if(!address) console.warn('未设置 PUNCHY_LAN_IP，仅允许进程所在主机回环访问。请更新 Stack 并指定内网 IPv4。')
-  app.server.listen(Number(process.env.PORT||8080),address && address!=='127.0.0.1'?'0.0.0.0':'127.0.0.1',()=>console.log('Punchy is ready'))
-  for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>app.stop().then(()=>process.exit(0)))
+  const port=Number(process.env.PORT||8080)
+  if(process.argv[2]==='--reset-access'){
+    const origin='http://127.0.0.1:'+port
+    const response=await fetch(origin+'/api/access',{method:'POST',
+      headers:{origin,'X-Punchy':'1','Content-Type':'application/json'},body:JSON.stringify({ranges:''})})
+    if(!response.ok) throw new Error('恢复失败，请确认 Punchy 服务正在运行')
+    console.log('已恢复自动网段设置')
+  }else{
+    const app=createApp(process.env.DATA_DIR||'/data')
+    app.server.listen(port,'0.0.0.0',()=>console.log('Punchy is ready'))
+    for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>app.stop().then(()=>process.exit(0)))
+  }
 }

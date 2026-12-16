@@ -16,7 +16,7 @@ const task={
 
 // No external network calls. The HTTP API listens only on an ephemeral loopback port.
 // Freeze the wall clock, leaving Node's HTTP and interval implementations untouched.
-async function fixture(t) {
+async function fixture(t,deliverBark) {
   t.mock.timers.enable({apis:['Date'],now})
   const dir=mkdtempSync(join(tmpdir(),'punchy-api-'))
   const db=join(dir,'db.json')
@@ -34,7 +34,7 @@ async function fixture(t) {
   }
   let url,app
   async function start(){
-    app=createApp(dir,engine)
+    app=createApp(dir,engine,deliverBark)
     app.server.listen(0,'127.0.0.1')
     await once(app.server,'listening')
     url='http://127.0.0.1:'+app.server.address().port
@@ -136,7 +136,7 @@ test('LAN API requires same-origin JSON requests with the client header',async t
 test('public hosts and proxy headers cannot expose pages, assets, health or API',async t=>{
   const f=await fixture(t)
   for(const headers of [
-    {host:'public.example.org'},{host:'8.8.8.8:9185'},{host:'192.168.0.1.example.org'},
+    {host:'public.example.org'},{host:'8.8.8.8:9123'},{host:'192.168.0.1.example.org'},
     {forwarded:'for=192.168.0.1'},{'x-forwarded-for':'127.0.0.1'},{'x-forwarded-host':'localhost'},
     {'x-forwarded-proto':'https'},{'x-real-ip':'10.0.0.1'}
   ]) {
@@ -293,4 +293,77 @@ test('an unconfirmed pre-click failure is retried only at the next scheduled tim
   await f.api('run',{id},409)
   const state=await f.api('state')
   assert.deepEqual(state.history.map(x=>x.status),['already','failed'])
+})
+
+test('LAN access settings persist separately, reject invalid input atomically and reset locally',async t=>{
+  const f=await fixture(t)
+  const {api}=f
+  assert.equal((await api('state')).access.automatic,true)
+  await api('access',{ranges:'10.9.0.0/16,192.168.1.32-192.168.1.80'})
+  await api('access',{ranges:'10.0.0.0/8,172.32.0.0/16'},400)
+  await api('access',{},400)
+  await f.restart()
+  assert.deepEqual((await api('state')).access,{automatic:false,client:'127.0.0.1',ranges:['10.9.0.0/16','192.168.1.32-192.168.1.80']})
+  await api('access',{ranges:''})
+  assert.equal((await api('state')).access.automatic,true)
+})
+
+test('Bark event subscriptions are independent; link stays secret, persists, and can be removed',async t=>{
+  const messages=[]
+  const f=await fixture(t,async (url,body)=>{messages.push({url,body});return true})
+  const {api}=f
+  const url='https://api.day.app/TestDeviceKey1234567'
+  assert.deepEqual((await api('state')).bark,{hasUrl:false,events:[],notice:null})
+  await api('bark',{events:['failed']},400)
+  await api('bark',{events:['invalid'],url},400)
+  await api('bark',{events:['login'],url})
+  await api('settings',{zone:'UTC',notify:'off'})
+  await f.restart()
+  assert.equal(JSON.stringify(await api('state')).includes('TestDeviceKey'),false)
+  const {id}=await api('save',task)
+  let outcome='login'
+  f.engine.run=async()=>({status:outcome,message:'test result'})
+  await api('run',{id,dry:true})
+  outcome='failed'
+  await api('run',{id})
+  assert.equal(messages.length,0)
+  outcome='login'
+  await api('run',{id})
+  assert.equal(messages.length,1)
+  assert.match(messages[0].body.title,/登录/)
+  assert.ok(messages[0].body.body.includes(task.name))
+  await api('bark',{events:['failed'],url:''})
+  await api('run',{id})
+  assert.equal(messages.length,1)
+  outcome='unknown'
+  await api('run',{id})
+  assert.equal(messages.length,2)
+  await api('bark',{events:['success']})
+  outcome='already'
+  await api('run',{id})
+  assert.equal(messages.length,3)
+  await api('bark',{events:[]})
+  await api('bark/test')
+  assert.equal(messages.length,4)
+  assert.ok(messages.every(m=>m.url===url))
+  assert.equal((await api('state')).bark.notice.ok,true)
+  await api('bark',{clear:true,events:['success']})
+  assert.equal((await api('state')).bark.hasUrl,false)
+  await api('bark/test',{},400)
+  assert.equal(readFileSync(f.db,'utf8').includes('TestDeviceKey'),false)
+})
+
+test('a failed Bark delivery never changes scheduled success or repeats the check-in',async t=>{
+  let calls=0
+  const f=await fixture(t,async()=>{calls++;throw new Error('secret')})
+  await f.api('bark',{url:'https://api.day.app/FixtureKey123456789',events:['success']})
+  await f.api('save',task)
+  await f.tick()
+  await f.tick()
+  assert.equal(calls,1)
+  const state=await f.api('state')
+  assert.equal(state.bark.notice.ok,false)
+  assert.equal(state.history[0].status,'success')
+  assert.equal(state.notice,null)
+  assert.equal(JSON.stringify(state).includes('secret'),false)
 })
