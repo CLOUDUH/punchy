@@ -43,7 +43,10 @@ nav{gap:10px;height:100%}
 nav button{height:100%;border-radius:0;position:relative;font-size:15px;padding:0 17px;gap:9px}
 nav button.active,nav button:not(:disabled):hover{color:var(--green);background:transparent;border-color:transparent}
 nav button.active:after{content:'';position:absolute;bottom:-1px;left:14px;right:14px;height:3px;border-radius:3px;background:var(--green)}
-.system{gap:16px}
+.system{gap:16px;white-space:nowrap}
+.lan{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--green)}
+.lan .i{width:16px;height:16px}
+.block .hint{overflow-wrap:anywhere}
 .online{font-size:13px;color:#566d6b;display:flex;align-items:center;gap:10px;border-right:1px solid var(--line);padding-right:20px}
 .online:before,.legend span:before,.badge:before{content:'';display:inline-block;width:7px;height:7px;border-radius:100%;background:#18a777}
 .online:before{box-shadow:0 0 0 4px #e5f7f0}
@@ -109,10 +112,6 @@ button.switch[aria-checked=true]{background:#07936c;justify-content:flex-end;pad
 .columns,.pair{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
 .block{padding:26px}
 .block .actions{margin-top:24px}
-.entry{min-height:100svh;display:grid;place-items:center;padding:20px;background:linear-gradient(120deg,#ecf9f4,#f3f9f7)}
-.entry form{padding:36px;width:min(100%,420px);box-shadow:0 18px 64px #1154440e}
-.entry h1{margin-top:28px}
-.entry button{width:100%;margin-top:23px;height:44px}
 dialog{border:0;width:min(470px,94vw);max-width:96vw;padding:0;border-radius:18px;color:var(--ink);max-height:91svh;overscroll-behavior:contain;box-shadow:0 24px 85px #09262233}
 dialog::backdrop{background:#0c272957;backdrop-filter:blur(3px)}
 .modalhead,footer{padding:15px 24px;background:white;position:sticky;z-index:2}
@@ -152,7 +151,8 @@ dialog.viewer{width:min(1050px,96vw)}
 #screen{display:block;width:100%;height:auto;max-width:calc(105svh - 190px);margin:10px auto;cursor:crosshair;border-radius:5px;box-shadow:0 0 0 1px var(--line)}
 #toast{position:fixed;z-index:5;bottom:30px;left:50%;transform:translateX(-50%);color:#fff;background:#173b33;border-radius:10px;padding:13px 22px;max-width:92vw;width:max-content;box-shadow:0 8px 28px #16392f22}
 @media(max-width:850px){
-  .system{gap:7px}.online{padding:0;border:0}
+  .system{gap:10px}.online{padding:0;border:0}
+  .lan,.online{font-size:12px}.lan .i{display:none}
   nav{gap:2px}nav button{padding:0 9px;font-size:14px}
   .hero{background-size:cover,72% auto,cover;padding:26px}
   .details{grid-template-columns:1fr 1fr}
@@ -184,7 +184,7 @@ dialog.viewer{width:min(1050px,96vw)}
   .task .actions .i{display:none}.task .actions i{display:none}
   .badge{padding:0 7px;gap:5px}
   .event{padding:15px;gap:10px;font-size:13px}
-  .entry form,.block{padding:22px}
+  .block{padding:22px}
   .body,.choices{padding:5px 15px 15px}.choices{padding-top:15px}
   .modalhead,footer{padding:12px 15px}
   .pair{gap:10px}.pair label{min-width:0}
@@ -192,6 +192,9 @@ dialog.viewer{width:min(1050px,96vw)}
   .step{gap:3px}.step span{display:none}.step select{padding:0 3px;width:88px}.step button{width:22px}
   .remote{padding:10px}.tools{gap:4px}.tools button{padding:0 6px}.tools input{min-width:100%;margin-bottom:4px}
   .hint,.warning{padding:9px 11px}
+}
+@media(max-width:360px){
+  .system{display:grid;gap:2px;justify-items:end}
 }
 @media(max-width:450px){
   .hero{background-position:center,right 19px,center;background-size:cover,69% auto,cover}

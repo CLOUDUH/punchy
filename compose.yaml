@@ -3,8 +3,10 @@ services:
     image: ghcr.io/clouduh/punchy:latest
     init: true
     restart: unless-stopped
+    environment:
+      PUNCHY_LAN_IP: "${PUNCHY_LAN_IP:?Set PUNCHY_LAN_IP to the Docker host private IPv4}"
     ports:
-      - "9185:8080"
+      - "${PUNCHY_LAN_IP:?Set PUNCHY_LAN_IP}:9185:8080"
     volumes:
       - punchy-data:/data
     shm_size: "512m"

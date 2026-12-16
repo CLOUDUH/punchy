@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import {once} from 'node:events'
 import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
+import {request} from 'node:http'
 import {join} from 'node:path'
 import test from 'node:test'
 import {createApp} from '../server.mjs'
 
-const password='test-only local password'
 const now=Date.parse('2026-12-16T05:20:00Z')
 const task={
   name:'Test task',kind:'custom',url:'https://example.test/check',
@@ -48,12 +48,12 @@ async function fixture(t) {
     let cookie=''
     async function post(path,body={},status=200,headers={}) {
       const res=await fetch(url+'/api/'+path,{method:'POST',
-        headers:{'content-type':'application/json','x-punchy':'1',cookie,...headers},
+        headers:{'content-type':'application/json','x-punchy':'1',origin:url,cookie,...headers},
         body:JSON.stringify(body)})
       const json=res.headers.get('content-type')?.startsWith('application/json')
       const result=json?await res.json():await res.text()
       assert.equal(res.status,status,path+' '+(result.error||''))
-      if(path==='login' && res.ok) {
+      if(path==='open' && res.ok) {
         const value=res.headers.get('set-cookie')
         assert.match(value,/HttpOnly/i)
         assert.match(value,/SameSite=Strict/i)
@@ -64,11 +64,22 @@ async function fixture(t) {
     return post
   }
   const api=client()
-  const setup=()=>api('login',{code:app.setupCode,password})
+  // node:http preserves the explicit Host and fetch metadata for policy tests.
+  async function probe(path,headers={},method='GET'){
+    return new Promise((resolve,reject)=>{
+      const req=request(url+path,{method,headers},res=>{
+        res.resume()
+        res.on('end',()=>resolve(res.statusCode))
+        res.on('error',reject)
+      })
+      req.on('error',reject)
+      req.end(method==='POST'?'{}':undefined)
+    })
+  }
   return {
-    dir,db,events,runs,engine,client,api,setup,
+    dir,db,events,runs,engine,client,api,probe,
     tick:()=>app.tick(),
-    get code(){return app.setupCode},
+    get origin(){return url},
     async restart(change) {
       await app.stop()
       if(change) {
@@ -81,47 +92,70 @@ async function fixture(t) {
   }
 }
 
-test('setup requires a one-time code, trusted headers, and a strong password. Session can be revoked',async t=>{
+test('LAN users open the dashboard without setup and legacy admin endpoints no longer exist',async t=>{
   const f=await fixture(t)
-  const {api}=f
-  assert.deepEqual(await api('auth'),{setup:true,logged:false})
-  await api('state',{},401)
-  await api('login',{code:'incorrect',password},401)
-  await api('login',{code:f.code,password:'short'},400)
-  await f.setup()
-  assert.deepEqual(await api('auth'),{setup:false,logged:true})
-  await api('state',{},403,{'x-punchy':'0'})
-  await api('state',{},403,{origin:'https://other.test'})
-  await api('state',{},403,{'content-type':'text/plain'})
-  const second=f.client()
-  await second('login',{code:f.code,password:'different password'},401)
-  await second('login',{password})
-  const updated='changed test password'
-  await api('password',{old:password,password:updated})
-  await second('state',{},401)
-  await second('login',{password},401)
-  await second('login',{password:updated})
-  await api('logout')
-  await api('state',{},401)
-  assert.equal((await second('auth')).logged,true)
-  const raw=readFileSync(f.db,'utf8')
-  assert.ok(!raw.includes(password) && !raw.includes(updated) && !raw.includes(f.code))
+  assert.equal(await f.probe('/'),200)
+  assert.equal(await f.probe('/health'),200)
+  const state=await f.api('state')
+  assert.ok(Array.isArray(state.tasks))
+  assert.equal(state.own,false)
+  for(const path of ['auth','login','password','logout']) await f.api(path,{},404)
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(f.db,'utf8')),'auth'),false)
   assert.equal(statSync(f.db).mode & 0o077,0)
+})
+
+test('upgrade drops the previous password record while retaining tasks, history and website profiles',async t=>{
+  const f=await fixture(t)
+  const {id}=await f.api('save',task)
+  await f.api('run',{id})
+  const profile=join(f.dir,'profiles',id+'.json')
+  mkdirSync(join(f.dir,'profiles'),{recursive:true})
+  writeFileSync(profile,'{"cookies":[]}')
+  await f.restart(data=>{data.auth={salt:'old-salt',digest:'old-digest'}})
+  assert.equal(Object.hasOwn(JSON.parse(readFileSync(f.db,'utf8')),'auth'),false)
+  const state=await f.api('state')
+  assert.ok(state.tasks.some(item=>item.id===id))
+  assert.equal(state.history[0].id,id)
+  assert.equal(readFileSync(profile,'utf8'),'{"cookies":[]}')
+})
+
+test('LAN API requires same-origin JSON requests with the client header',async t=>{
+  const f=await fixture(t)
+  const headers={'content-type':'application/json','x-punchy':'1'}
+  assert.equal(await f.probe('/api/state',headers,'POST'),403)
+  for(const origin of ['null','https://other.test','http://127.0.0.1',f.origin.replace('http:','https:')]) {
+    await f.api('state',{},403,{origin})
+  }
+  await f.api('state',{},403,{'x-punchy':'0'})
+  await f.api('state',{},403,{'content-type':'text/plain'})
+  const same={...headers,origin:f.origin,'sec-fetch-site':'same-origin'}
+  assert.equal(await f.probe('/api/state',same,'POST'),200)
+  assert.equal(await f.probe('/api/save',{...same,'sec-fetch-site':'cross-site'},'POST'),403)
+})
+
+test('public hosts and proxy headers cannot expose pages, assets, health or API',async t=>{
+  const f=await fixture(t)
+  for(const headers of [
+    {host:'public.example.org'},{host:'8.8.8.8:9185'},{host:'192.168.0.1.example.org'},
+    {forwarded:'for=192.168.0.1'},{'x-forwarded-for':'127.0.0.1'},{'x-forwarded-host':'localhost'},
+    {'x-forwarded-proto':'https'},{'x-real-ip':'10.0.0.1'}
+  ]) {
+    for(const path of ['/','/app.js','/health']) assert.equal(await f.probe(path,headers),403,path+' '+JSON.stringify(headers))
+    const origin=headers.host ? 'http://'+headers.host : f.origin
+    const apiHeaders={'content-type':'application/json','x-punchy':'1',origin,...headers}
+    assert.equal(await f.probe('/api/state',apiHeaders,'POST'),403)
+  }
 })
 
 test('settings hide the notification URL, survive restart and can be cleared',async t=>{
   const f=await fixture(t)
   const {api}=f
-  await f.setup()
   const settings={zone:'UTC',notify:'error'}
   await api('settings',{...settings,hook:'http://example.test/token'},400)
   await api('settings',{...settings,zone:'Fake/Zone'},400)
   const hook='https://example.test/private-token'
   await api('settings',{...settings,hook})
   await f.restart()
-  assert.ok(!f.code)
-  await api('state',{},401)
-  await api('login',{password})
   const state=await api('state')
   assert.deepEqual(state.settings,{...settings,hasHook:true})
   assert.ok(!JSON.stringify(state).includes('private-token'))
@@ -133,7 +167,6 @@ test('settings hide the notification URL, survive restart and can be cleared',as
 test('dry checks do not consume a slot. Catch-up succeeds once across ticks, edits and reloads',async t=>{
   const f=await fixture(t)
   const {api}=f
-  await f.setup()
   const {id}=await api('save',task)
   assert.equal((await api('run',{id,dry:true})).status,'ready')
   assert.equal((await api('state')).tasks.find(x=>x.id===id).last,undefined)
@@ -148,7 +181,6 @@ test('dry checks do not consume a slot. Catch-up succeeds once across ticks, edi
   assert.deepEqual(f.runs.map(x=>x.options.dry),[true,false])
   assert.equal(f.runs[1].options.day,'2026-12-16')
   assert.equal(f.runs[1].item.zone,'Asia/Shanghai')
-  await api('login',{password})
   const state=await api('state')
   assert.equal(state.tasks.find(x=>x.id===id).plan.done,true)
   assert.deepEqual(state.history.map(x=>x.trigger),['auto','dry'])
@@ -156,16 +188,14 @@ test('dry checks do not consume a slot. Catch-up succeeds once across ticks, edi
   await f.tick()
   assert.equal(f.runs.length,3)
   assert.equal(f.runs[2].options.day,'2026-12-17')
-  await api('state',{},401)
+  assert.equal((await api('state')).history[0].day,'2026-12-17')
 })
 
-test('the authenticated interactive session is exclusive and closes on logout or inactivity',async t=>{
+test('only the browser that opened the website can interact with it until closure or inactivity',async t=>{
   const f=await fixture(t)
   const {api}=f
-  await f.setup()
   const {id}=await api('save',task)
   const second=f.client()
-  await second('login',{password})
   await api('open',{id})
   const action={type:'key',key:'Tab'}
   await api('input',{id,action})
@@ -177,9 +207,11 @@ test('the authenticated interactive session is exclusive and closes on logout or
   await api('save',{...task,id},400)
   await f.tick()
   assert.equal(f.runs.length,0)
-  await api('logout')
+  await api('close',{id})
   assert.deepEqual(f.events,[['open',id],['input',action],['close']])
   await second('open',{id})
+  await api('shot',{id},409)
+  assert.equal((await second('state')).own,true)
   t.mock.timers.setTime(now+6*60000)
   await f.tick()
   assert.equal(f.runs.length,1)
@@ -190,7 +222,6 @@ test('the authenticated interactive session is exclusive and closes on logout or
 test('overlapping runs, interrupted executions and browser exceptions do not automatically replay',async t=>{
   const f=await fixture(t)
   const {api}=f
-  await f.setup()
   const {id}=await api('save',task)
   const started=Promise.withResolvers(),finish=Promise.withResolvers()
   f.engine.run=async()=>{started.resolve();await finish.promise;throw new Error('private details')}
@@ -209,7 +240,6 @@ test('overlapping runs, interrupted executions and browser exceptions do not aut
   await f.restart(data=>{data.tasks.find(x=>x.id===id).last.status='running'})
   t.mock.timers.setTime(now+6*3600000)
   await f.tick()
-  await api('login',{password})
   const recovered=await api('state')
   assert.equal(recovered.history.length,2)
   assert.equal(recovered.history[0].status,'unknown')
@@ -219,7 +249,6 @@ test('overlapping runs, interrupted executions and browser exceptions do not aut
 test('deleting a task removes its persisted session and history without touching another task',async t=>{
   const f=await fixture(t)
   const {api}=f
-  await f.setup()
   const {id}=await api('save',task)
   const other=await api('save',{...task,name:'Second'})
   await api('run',{id})
@@ -231,7 +260,6 @@ test('deleting a task removes its persisted session and history without touching
   assert.ok(!existsSync(profile(id)))
   assert.ok(existsSync(profile(other.id)))
   await f.restart()
-  await api('login',{password})
   const state=await api('state')
   assert.ok(!state.tasks.some(x=>x.id===id))
   assert.deepEqual(state.history.map(x=>x.id),[other.id])
@@ -240,7 +268,6 @@ test('deleting a task removes its persisted session and history without touching
 test('a real run outside the configured date range is blocked even when manually requested',async t=>{
   const f=await fixture(t)
   const {api}=f
-  await f.setup()
   const future=await api('save',{...task,start:'2026-12-17'})
   const past=await api('save',{...task,end:'2026-12-15'})
   await f.tick()
@@ -251,7 +278,6 @@ test('a real run outside the configured date range is blocked even when manually
 
 test('an unconfirmed pre-click failure is retried only at the next scheduled time',async t=>{
   const f=await fixture(t)
-  await f.setup()
   const {id}=await f.api('save',task)
   let attempts=0
   f.engine.run=async()=>++attempts===1

@@ -8,7 +8,7 @@ import {once} from 'node:events'
 import {createApp} from '../server.mjs'
 import {Engine} from '../engine.mjs'
 
-test('dashboard: onboarding, custom task, interactive login, check, click, history, mobile and settings', {timeout:90000}, async t=>{
+test('dashboard: direct LAN access, custom task, interactive login, check, click, history, mobile and settings', {timeout:90000}, async t=>{
   const dir=await mkdtemp(join(tmpdir(),'punchy-ui-'))
   const engine=new Engine(dir,{setup:context=>context.route('**/*',route=>route.fulfill({
     contentType:'text/html; charset=utf-8',body:`<button id="auth" onclick="localStorage.login=1; location.reload()">登录</button>
@@ -23,7 +23,8 @@ test('dashboard: onboarding, custom task, interactive login, check, click, histo
   t.after(()=>browser.close())
   const page=await browser.newPage({viewport:{width:1350,height:850}})
   page.setDefaultTimeout(12000)
-  const errors=[]
+  const errors=[],requests=[]
+  page.on('request',req=>requests.push(new URL(req.url()).pathname))
   page.on('pageerror',e=>errors.push(e.message))
   page.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
   page.on('dialog',d=>d.accept())
@@ -31,11 +32,10 @@ test('dashboard: onboarding, custom task, interactive login, check, click, histo
   const fill=(name,v)=>page.locator('[name="'+name+'"]').fill(v)
   const snap=async(name)=>{if(process.env.PREVIEW_DIR)await page.screenshot({path:join(process.env.PREVIEW_DIR,name+'.png'),fullPage:true})}
   await page.goto('http://127.0.0.1:'+app.server.address().port)
-  await fill('code',app.setupCode)
-  await fill('password','not-real-test')
-  await fill('confirm','not-real-test')
-  await click('设置并进入')
   await page.locator('.hero').waitFor()
+  assert.equal(await page.locator('.lan').innerText(),'仅限局域网')
+  assert.equal(await page.locator('#auth, [data-action="logout"]').count(),0)
+  assert.ok(requests.includes('/api/state'))
   await page.waitForTimeout(300)
   await snap('dashboard')
   await page.setViewportSize({width:390,height:844})
@@ -76,6 +76,9 @@ test('dashboard: onboarding, custom task, interactive login, check, click, histo
   await task.getByRole('button',{name:'记录',exact:true}).click()
   await page.locator('.event .success').waitFor()
   await click('系统设置')
+  await page.getByRole('heading',{name:'局域网访问'}).waitFor()
+  assert.equal(await page.locator('#password, [name="password"], [name="old"], [name="confirm"]').count(),0)
+  await snap('settings')
   await page.locator('[name=zone]').selectOption('UTC')
   await click('保存设置')
   await page.getByText('设置已保存').waitFor()
@@ -83,5 +86,6 @@ test('dashboard: onboarding, custom task, interactive login, check, click, histo
   await task.getByRole('button',{name:'编辑',exact:true}).click()
   await click('删除任务')
   await task.waitFor({state:'detached'})
+  assert.deepEqual(requests.filter(path=>/^\/api\/(auth|login|logout|password)$/.test(path)),[])
   assert.deepEqual(errors,[])
 })

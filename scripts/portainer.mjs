@@ -16,7 +16,7 @@ function inline(files){
 const output=read('Dockerfile').toString()
   .replace('COPY package.json package-lock.json ./',inline(['package.json','package-lock.json']))
   .replace('COPY *.mjs ./\nCOPY public/ ./public/','RUN mkdir -p public\n'+inline([
-    'server.mjs','model.mjs','engine.mjs','public/index.html','public/style.css',
+    'server.mjs','lan.mjs','model.mjs','engine.mjs','public/index.html','public/style.css',
     'public/app.js','public/icon.svg','public/hills.svg'
   ]))
 assert(!/^COPY /m.test(output))

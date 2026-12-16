@@ -5,7 +5,6 @@ const paths={
   grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   log:'M3 12a9 9 0 1 0 3-7L3 8m0-5v5h5m4-1v6l3 2',
   settings:'M4 7h5m5 0h6M4 17h9m5 0h2M14 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
-  logout:'M10 4H4v16h6m5-13 5 5-5 5M9 12h11',
   calendar:'M4 5h16v16H4zM4 10h16M8 3v4m8-4v4',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
   plus:'M12 4v16M4 12h16', x:'M6 6l12 12M6 18 18 6', check:'M4 13l5 5L20 6',
@@ -17,7 +16,7 @@ const paths={
   trash:'M3 6h18m-16 0 1 15h12l1-15M9 6V3h6v3m-5 4v7m4-7v7',
   world:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-9 9 0 18 9-9 0-18',
   back:'M20 12H4l7-7M4 12l7 7', reload:'M20 10a8 8 0 1 0 0 5M20 4v6h-6',
-  lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
+  lan:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
   list:'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11'
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
@@ -46,33 +45,11 @@ async function api(route,body={}) {
   const r=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Punchy':'1'},body:JSON.stringify(body)})
   if(r.ok && route==='shot') return {blob:await r.blob(),origin:r.headers.get('X-Page-Origin')}
   const j=await r.json()
-  if(!r.ok) {
-    if(r.status===401 && route!=='login') location.reload()
-    throw Error(j.error)
-  }
+  if(!r.ok) throw Error(j.error)
   return j
 }
-function auth(setup) {
-  app.innerHTML=`<main class="entry"><form id="auth" class="panel">${logo}<h1>${setup?'创建管理密码':'登录控制台'}</h1>
-    <p>${setup?'首次使用，请在容器日志中查找 12 位设置码。':'使用 Punchy 管理密码继续。'}</p>
-    ${setup?'<label>首次设置码<input name="code" autocomplete="off" required maxlength="12" placeholder="容器日志中的 setup code"></label>':''}
-    <label>管理密码<input type="password" name="password" autocomplete="${setup?'new':'current'}-password" minlength="10" maxlength="128" placeholder="至少 10 位" required></label>
-    ${setup?'<label>确认管理密码<input type="password" name="confirm" autocomplete="new-password" required></label>':''}
-    <div class="error" hidden></div>
-    <button class="primary">${setup?'设置并进入':'登录'}${icon('arrow')}</button></form></main>`
-  $('#auth').onsubmit=async e=>{
-    e.preventDefault()
-    const b=Object.fromEntries(new FormData(e.target)), btn=$('#auth button')
-    btn.disabled=true
-    try {
-      if(setup && b.confirm!==b.password) throw Error('两次密码不一致')
-      await api('login',b);await refresh()
-    }catch(err){$('#auth .error').hidden=false;$('#auth .error').textContent=err.message}
-    finally {btn.disabled=false}
-  }
-}
 function render() {
-  app.innerHTML=`<header><div class="wrap">${logo}<nav>${Object.entries(tabs).map(([k,v])=>action('nav',v,k,tab===k?'active':'',`data-tab="${k}"`)).join('')}</nav><div class="system"><span class="online">${state.busy?'浏览器使用中':'调度正常'}</span>${mini('logout','退出登录','logout')}</div></div></header>
+  app.innerHTML=`<header><div class="wrap">${logo}<nav>${Object.entries(tabs).map(([k,v])=>action('nav',v,k,tab===k?'active':'',`data-tab="${k}"`)).join('')}</nav><div class="system"><span class="online">${state.busy?'浏览器使用中':'调度正常'}</span><span class="lan">${icon('lan')}仅限局域网</span></div></div></header>
     <main class="wrap"><div id="view"></div></main>`
   const v=$('#view')
   if(tab==='settings') return settings(v)
@@ -138,18 +115,13 @@ function settings(v) {
     <p>向公网地址 POST JSON，字段为 title、body 和 status。内容含任务名称和执行结果。测试使用已保存的地址。</p>
     ${s.hasHook?'<label class="inline"><input type="checkbox" name="clear">清除地址并关闭通知</label>':''}
     <div class="actions"><button class="primary">保存设置</button>${action('test','发送测试','','',s.hasHook?'':'disabled')}</div></form>
-    <form class="panel block" id="password"><h2>修改管理密码</h2>
-    <label>当前密码<input name="old" type="password" autocomplete="current-password" required></label>
-    <label>新密码<input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required placeholder="至少 10 位"></label>
-    <label>确认新密码<input name="confirm" type="password" autocomplete="new-password" required></label>
-    <div class="actions"><button>更新密码</button></div></form></section>`
+    <aside class="panel block"><h2>局域网访问</h2>
+    <p>仅允许与主机内网 IPv4 前三段相同的设备直连（/24）。请勿使用反向代理、内网穿透或公网端口转发。</p>
+    <p class="hint">当前访问地址　<strong>${esc(location.origin)}</strong></p>
+    <p class="warning">能访问此端口的设备都可以管理任务和使用网站登录状态。请用防火墙限制访问，仅放行可信设备。</p></aside></section>`
   $('#preferences').onsubmit=submit(async b=>{
     if(b.clear) b.notify='off'
     await api('settings',b);await refresh();note('设置已保存')
-  })
-  $('#password').onsubmit=submit(async b=>{
-    if(b.password!==b.confirm) throw Error('两次密码不一致')
-    await api('password',b);$('#password').reset();note('密码已更新，其他会话已退出')
   })
 }
 function submit(callback) {
@@ -322,7 +294,6 @@ document.addEventListener('click',async e=>{
   try {
     switch(key){
       case 'nav':tab=btn.dataset.tab;historyId='';await refresh();break
-      case 'logout':await api('logout');location.reload();break
       case 'new':choose();break
       case 'template':{
         const custom=btn.dataset.kind==='custom'
@@ -371,11 +342,9 @@ document.addEventListener('click',async e=>{
   finally{btn.disabled=false}
 })
 async function init(){
-  const a=await api('auth')
-  if(a.logged)await refresh()
-  else auth(a.setup)
+  await refresh()
   setInterval(()=>{
     if(state&&!modal.open&&tab!=='settings'&&!document.hidden)refresh(true).catch(()=>{const el=$('.online');if(el)el.textContent='连接中断'})
   },6000)
 }
-init().catch(()=>{app.textContent='无法连接 Punchy，请检查服务后刷新页面。'})
+init().catch(()=>{app.textContent='无法连接 Punchy，请检查服务状态并使用局域网 IP 直接访问。'})

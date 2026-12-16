@@ -1,26 +1,23 @@
 import {createServer} from 'node:http'
 import {readFileSync,writeFileSync,rmSync,mkdirSync,existsSync,renameSync} from 'node:fs'
-import {randomBytes,timingSafeEqual,scrypt} from 'node:crypto'
-import {promisify} from 'node:util'
+import {randomBytes} from 'node:crypto'
+import {lanPolicy} from './lan.mjs'
 import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {Engine,postJSON} from './engine.mjs'
 import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone} from './model.mjs'
 
 const token=()=>randomBytes(24).toString('hex')
-const hash=async (s,salt)=> (await promisify(scrypt)(s,salt,64)).toString('hex')
-const match=(a,b)=>typeof a==='string' && typeof b==='string' && Buffer.byteLength(a)===Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a),Buffer.from(b))
-const pass=(s)=>{ ensure(typeof s==='string' && s.length>=10 && s.length<=128,'管理密码需要 10 至 128 位');return s }
-const authTime=12*3600
 const labels={success:'已完成',already:'已打卡',login:'需要登录',failed:'执行失败',unknown:'请人工核对'}
 const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
 
-export function createApp(dir,engine=new Engine(dir)) {
+export function createApp(dir,engine=new Engine(dir),address='') {
+  const allowed=lanPolicy(address)
   mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'db.json')
   const fresh=!existsSync(file)
   const data=fresh ? {
-    auth:null,settings:{zone:'Asia/Shanghai',notify:'off',hook:''},notice:null,
+    settings:{zone:'Asia/Shanghai',notify:'off',hook:''},notice:null,
     tasks:local('Asia/Shanghai').day<='2027-02-19'?[preset()]:[],history:[]
   } : JSON.parse(readFileSync(file,'utf8'))
   const save=()=>{
@@ -38,11 +35,10 @@ export function createApp(dir,engine=new Engine(dir)) {
       record(t,t.last)
     }
   }
+  // One-way upgrade from the old administrator database.
+  delete data.auth
   save()
-  const setupCode=data.auth?null:randomBytes(6).toString('hex')
-  if(setupCode) console.log('Punchy 首次设置码 / setup code:',setupCode)
-  const sessions=new Map()
-  let attempts=[],busy=null,stopping=false,live=null
+  let busy=null,stopping=false,live=null
   const persistNotice=(ok)=>{
     data.notice={ok,at:Date.now()}
     save()
@@ -86,9 +82,8 @@ export function createApp(dir,engine=new Engine(dir)) {
   async function tick() {
     if(stopping) return
     const now=Date.now()
-    for(const [s,exp] of sessions) if(exp<=now) sessions.delete(s)
-    if(live && (now-live.last>5*60000 || now-live.start>20*60000 || !sessions.has(live.sid))) await release()
-    if(!data.auth || busy) return
+    if(live && (now-live.last>5*60000 || now-live.start>20*60000)) await release()
+    if(busy) return
     const t=data.tasks.find(x=>plan(x,data.settings).due)
     if(t) await execute(t,'auto')
   }
@@ -98,67 +93,33 @@ export function createApp(dir,engine=new Engine(dir)) {
     res.setHeader('Cache-Control','no-store')
     res.setHeader('X-Content-Type-Options','nosniff')
     res.setHeader('Content-Security-Policy',"default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'; img-src 'self' blob:")
-    res.setHeader('Referrer-Policy','no-referrer')
+    res.setHeader('Referrer-Policy','same-origin')
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin')
     const send=(obj,status=200,type='application/json')=>{
       res.writeHead(status,{'Content-Type':type})
       res.end(type==='application/json'?JSON.stringify(obj):obj)
     }
     try {
+      ensure(allowed(req),'仅限主机所在的局域网 /24 网段直连。请检查 PUNCHY_LAN_IP、访问地址和代理设置。',403)
       const path=req.url
       if(req.method==='GET' && path==='/health') return send({ok:true})
       if(req.method==='GET' && Object.hasOwn(staticTypes,path)) {
         return send(readFileSync(new URL('./public'+(path==='/'?'/index.html':path),import.meta.url)),200,staticTypes[path]+'; charset=utf-8')
       }
       ensure(req.headers['x-punchy']==='1' && req.method==='POST' && req.headers['content-type']==='application/json','无效请求',403)
-      if(req.headers.origin) ensure(new URL(req.headers.origin).host===req.headers.host,'请检查代理 Host 配置',403)
       let size=0,buf=[]
       for await(const b of req){size+=b.length;ensure(size<=65536,'请求太大',413);buf.push(b)}
       let body
       try {body=JSON.parse(Buffer.concat(buf).toString())} catch {}
       ensure(body && typeof body==='object','无效请求')
-      const sid=req.headers.cookie?.match(/(?:^|;\s*)punchy=([0-9a-f]{48})(?:;|$)/)?.[1]
-      const logged=sessions.get(sid)>Date.now()
-      if(path==='/api/auth') return send({setup:!data.auth,logged})
-      if(path==='/api/login') {
-        attempts=attempts.filter(x=>x>Date.now()-60000)
-        ensure(attempts.length<8,'尝试过多，请稍后重试',429)
-        attempts.push(Date.now())
-        const prev=data.auth
-        if(!prev) {
-          ensure(match(body.code,setupCode),'设置码不正确，请查看容器日志',401)
-          const salt=token(), digest=await hash(pass(body.password),salt)
-          ensure(!data.auth,'已完成初始化')
-          data.auth={salt,digest};save()
-        } else {
-          ensure(typeof body.password==='string' && body.password.length<=128 && match(await hash(body.password,prev.salt),prev.digest) && prev===data.auth,'管理密码不正确',401)
-        }
-        attempts=[]
-        const id=token()
-        sessions.set(id,Date.now()+authTime*1000)
-        res.setHeader('Set-Cookie','punchy='+id+'; HttpOnly; SameSite=Strict; Path=/; Max-Age='+authTime+(req.headers['x-forwarded-proto']==='https'?'; Secure':''))
-        return send({ok:true})
-      }
-      ensure(logged,'请重新登录',401)
-      if(path==='/api/logout'){
-        sessions.delete(sid)
-        if(live?.sid===sid) await release()
-        res.setHeader('Set-Cookie','punchy=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
-        return send({ok:true})
-      }
+      // The cookie only isolates an open interactive website window between devices.
+      const sid=req.headers.cookie?.match(/(?:^|;\s*)punchy_view=([0-9a-f]{48})(?:;|$)/)?.[1]
+      const own=!!live && live.sid===sid && live.peer===req.socket.remoteAddress
       if(path==='/api/state'){
         const {hook,...settings}=data.settings
         return send({settings:{...settings,hasHook:!!hook},notice:data.notice,
           tasks:data.tasks.map(t=>({...t,plan:plan(t,settings)})),history:data.history,
-          now:local(settings.zone),busy,own:live?.sid===sid,template:preset()})
-      }
-      if(path==='/api/password') {
-        const prev=data.auth
-        ensure(typeof body.old==='string' && match(await hash(body.old,prev.salt),prev.digest),'原密码不正确')
-        const salt=token(),digest=await hash(pass(body.password),salt)
-        ensure(data.auth===prev,'请重新登录')
-        data.auth={salt,digest};save()
-        for (const s of sessions.keys()) if(s!==sid) sessions.delete(s)
-        return send({ok:true})
+          now:local(settings.zone),busy,own,template:preset()})
       }
       if(path==='/api/settings'){
         const zone=clean(body.zone,80)
@@ -194,12 +155,14 @@ export function createApp(dir,engine=new Engine(dir)) {
         busy={id:t.id,mode:'open'}
         try {
           await engine.open({...t,zone:effectiveZone(t,data.settings)})
-          live={sid,start:Date.now(),last:Date.now(),chain:Promise.resolve()}
+          const viewer=token()
+          res.setHeader('Set-Cookie','punchy_view='+viewer+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=1200')
+          live={sid:viewer,peer:req.socket.remoteAddress,start:Date.now(),last:Date.now(),chain:Promise.resolve()}
         } catch {busy=null;throw new Problem('无法启动浏览器或打开站点，请检查网址、网络与容器日志')}
         return send({ok:true})
       }
       if(['/api/shot','/api/input','/api/close'].includes(path)){
-        ensure(live?.sid===sid && busy?.id===t.id,'登录窗口已关闭，请重新打开',409)
+        ensure(own && busy?.id===t.id,'登录窗口已关闭，请重新打开',409)
         if(path==='/api/close'){await release();return send({ok:true})}
         const shot=path==='/api/shot'
         if(!shot) live.last=Date.now()
@@ -232,11 +195,13 @@ export function createApp(dir,engine=new Engine(dir)) {
     await engine.shutdown()
     await closed
   }
-  return {server,tick,stop,setupCode}
+  return {server,tick,stop}
 }
 if(process.argv[1] && fileURLToPath(import.meta.url)===resolve(process.argv[1])) {
   process.umask(0o077)
-  const app=createApp(process.env.DATA_DIR||'/data')
-  app.server.listen(Number(process.env.PORT||8080),'0.0.0.0',()=>console.log('Punchy is ready'))
+  const address=process.env.PUNCHY_LAN_IP || ''
+  const app=createApp(process.env.DATA_DIR||'/data',undefined,address)
+  if(!address) console.warn('未设置 PUNCHY_LAN_IP，仅允许进程所在主机回环访问。请更新 Stack 并指定内网 IPv4。')
+  app.server.listen(Number(process.env.PORT||8080),address && address!=='127.0.0.1'?'0.0.0.0':'127.0.0.1',()=>console.log('Punchy is ready'))
   for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>app.stop().then(()=>process.exit(0)))
 }

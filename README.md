@@ -1,6 +1,6 @@
 # Punchy
 
-一个自托管、单管理员的网页打卡工具。容器内用 Chromium 打开网页，按任务保存登录状态。所有日常配置都在中文网页中完成，无需数据库、定时器容器或必填环境变量。
+自托管的网页打卡工具。容器内用 Chromium 打开网页，按任务保存登录状态。局域网设备直接打开中文看板，无需管理密码。部署时只需指定 Docker 主机的内网 IPv4 地址。
 
 [![构建与测试](https://github.com/CLOUDUH/punchy/actions/workflows/container.yml/badge.svg)](https://github.com/CLOUDUH/punchy/actions/workflows/container.yml)
 
@@ -8,16 +8,28 @@
 
 适用于 Docker Standalone。首次使用前，在 [Actions](https://github.com/CLOUDUH/punchy/actions) 确认镜像发布成功，确保主机可以拉取 `ghcr.io/clouduh/punchy:latest`。私有镜像需要先在 Portainer 设置 GHCR 凭据。
 
-1. 打开 **Stacks → Add stack**，名称填写 `punchy`。
-2. 选择 **Repository**，仓库地址填写 `https://github.com/CLOUDUH/punchy.git`，分支填写 `refs/heads/main`，Compose 路径填写 `compose.yaml`。也可选择 **Web editor** 并粘贴 [compose.yaml](./compose.yaml) 全文。端口冲突时修改 `9185:8080` 左边的数字。点击 **Deploy the stack**。
-3. 在 **Containers → punchy 对应的容器 → Logs** 找到本次启动打印的 12 位 `setup code`。在可信网络打开 `http://主机IP:9185`，输入设置码并创建至少 10 位管理密码。初始化前重启会换码。初始化后不再需要设置码。
-4. 初次登录后先在“任务看板”配置和验证网站，确认后再启用。运行记录在“执行记录”，通知和时区在“系统设置”。
+**升级旧版时请先修改 Stack，再拉取新版镜像。** 先备份 `punchy-data`。保留原卷，启动时会清除旧版管理密码摘要，保留任务、历史、通知和网站登录状态。旧版的宽泛端口映射需要替换。只更新镜像而不指定内网地址时，管理页面将无法通过宿主机访问。
+
+1. 打开 **Stacks → Add stack**，名称填写 `punchy`。已部署过的用户打开原 Stack，选择 **Editor**。
+2. 在 **Web editor** 粘贴完整 [compose.yaml](./compose.yaml)。若用 **Repository**，仓库地址为 `https://github.com/CLOUDUH/punchy.git`，分支为 `refs/heads/main`，Compose 路径为 `compose.yaml`。
+3. 在 **Environment variables → Add an environment variable** 添加 `PUNCHY_LAN_IP`，值填 Docker 主机的内网 IPv4，例如 `192.168.1.100`。不要带协议、端口或掩码。建议为主机保留固定地址。端口冲突时只改模板中的 `9185`。
+4. 新建时点 **Deploy the stack**，更新时选择重新拉取镜像并部署。用同网段设备直接访问 `http://192.168.1.100:9185`，把示例 IP 换成实际地址。无需查看日志获取设置码。
+5. 在看板上登录目标网站并检查状态，确认后再启用任务。运行记录在“执行记录”，通知和时区在“系统设置”。
+
+### 谁能管理
+
+- 所有能连接管理页的设备都拥有完整操作权限，包括使用已登录的网站账号。仅适合受信任的家庭或办公网段。用主机或网络防火墙限制到可信设备，隔离访客 Wi-Fi。管理页面使用 HTTP，请勿在不可信网络使用。
+- Docker 只向指定的内网 IPv4 发布管理端口。应用核对真实 TCP 对端、请求目标和来源，允许主机所在的私有 IPv4 **/24**（前三段相同）直接访问。例如主机是 `192.168.1.100`，则 `192.168.1.23` 可以访问，`192.168.2.23` 不可以。支持 10/8、172.16/12、192.168/16 内的 /24。容器内部允许本机回环健康检查。
+- 不接受其他网段、公网 IP、域名、代理转发头或跨站管理请求。不要配置公网端口转发、反向代理或内网穿透。网关或代理改写来源后，应用无法可靠判断原始网络。Docker Desktop、NAT 或部分 NAS 若把客户端地址改写成 Docker 网关，可能会返回 403，需让主机保留真实来源 IP。不要放宽到所有地址。
+- 旧版管理接口已删除。打开网站交互窗口时，会写入短时浏览器 Cookie 以隔离当前窗口，避免其他设备操作该窗口。关闭后，同网段其他设备仍可重新打开并使用该任务的网站会话。
 
 ### 直接使用 Docker Compose
 
 ```sh
 git clone https://github.com/CLOUDUH/punchy.git
 cd punchy
+# 替换为 Docker 主机实际的内网 IPv4
+export PUNCHY_LAN_IP=192.168.1.100
 docker compose pull
 docker compose up -d
 ```
@@ -65,18 +77,17 @@ docker compose up -d
 ## 数据与安全
 
 - 命名卷 `punchy-data` 对应容器 `/data`。用同一卷更新镜像可保留配置。备份时停容器并完整备份该卷，恢复时确认容器内 node 用户可写。不要同时启动两个实例共用一个卷。
-- 任务和记录保存在 `db.json`，登录数据在 `profiles/`，包括 Cookie、localStorage、IndexedDB。管理密码使用加盐 scrypt 摘要，网站会话和 Webhook 地址按明文保存在卷中，具有卷权限的人可能使用网站账号。请保护主机、日志和备份，不要上传数据卷。
-- 默认 HTTP 端口映射到主机网络，限制仅可信设备访问。建议使用 HTTPS 反向代理或 VPN，代理保留原始 Host（含非默认端口）并传递 X-Forwarded-Proto。不要直接暴露公网。后台管理会话有效期 12 小时。
+- 任务和记录保存在 `db.json`，登录数据在 `profiles/`，包括 Cookie、localStorage、IndexedDB。网站会话和 Webhook 地址按明文保存在卷中，具有卷权限的人可能使用网站账号。请保护主机、日志和备份，不要上传数据卷。
 - 仅面向公网 HTTP(S) 站点。浏览器代理限制本地地址及私网解析，使用 Fake-IP 的网络可能需要为容器设置真实 DNS。该限制不能代替防火墙。Linux 容器以普通用户运行，丢弃额外权限，Chromium 自身沙箱关闭。只添加可信网页，不要给容器挂载 Docker 套接字或额外敏感目录。
 - 自动步骤要求顶层页面保持配置的源。登录窗口允许跨站认证。服务工作线程、依赖 sessionStorage 的登录、通行密钥、复杂拖动、跨窗口操作、验证码或要求真人交互的网站可能无法自动完成。不要绕过站点安全验证。会话过期时请手动重新登录。
 
 ## 更新和回退
 
 - [构建工作流](.github/workflows/container.yml) 在拉取请求中运行测试。推送到 main 后，通过测试的版本会构建 linux/amd64 和 linux/arm64 镜像，发布 `latest` 和 `sha-<前12位提交哈希>`。推送 v 开头的版本标签可发布对应版本。镜像发布需要 GitHub Packages 写权限。
-- 在 Portainer 更新原 Stack，选择重新拉取镜像并重建。使用命令行时在仓库目录运行 `git pull --ff-only`、`docker compose pull` 和 `docker compose up -d`。镜像发布后，运行中的容器不会自行更新。
+- 在 Portainer 更新原 Stack，选择重新拉取镜像并重建。使用命令行时设置相同的 `PUNCHY_LAN_IP` 后，在仓库目录运行 `git pull --ff-only`、`docker compose pull` 和 `docker compose up -d`。镜像发布后，运行中的容器不会自行更新。
 - 更新前备份数据卷。需要回退时，选择已发布的旧版标签并重新部署。保留原有的 `punchy-data` 卷。
 - 仅提交公开源码、依赖清单、测试和通用部署模板。请将个人配置、登录会话与备份放在数据卷或 Git 已忽略的目录。不要将密码、令牌、Webhook 或私有地址写入受版本管理的模板。
 
 ## 本地开发
 
-使用 Node.js 24、npm 和已安装的 Chrome 或 Chromium。执行 `npm ci`，按需指定 `CHROME_PATH`，用 `npm test` 运行测试。开发启动命令为 `DATA_DIR=./data PORT=9185 npm start`。Docker 部署无需填写这些变量。测试使用临时数据和离线站点，不提交真实报名。
+使用 Node.js 24、npm 和已安装的 Chrome 或 Chromium。执行 `npm ci`，按需指定 `CHROME_PATH`，用 `npm test` 运行测试。开发启动命令为 `DATA_DIR=./data PORT=9185 npm start`。本地开发不设置 `PUNCHY_LAN_IP` 时仅监听 127.0.0.1。测试使用临时数据和离线站点，不提交真实报名。

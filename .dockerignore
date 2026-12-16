@@ -3,9 +3,11 @@
 !package.json
 !package-lock.json
 !server.mjs
+!lan.mjs
 !engine.mjs
 !model.mjs
 !public/
+public/*
 !public/app.js
 !public/style.css
 !public/icon.svg
