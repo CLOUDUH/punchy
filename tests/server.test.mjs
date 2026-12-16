@@ -16,7 +16,7 @@ const task={
 
 // No external network calls. The HTTP API listens only on an ephemeral loopback port.
 // Freeze the wall clock, leaving Node's HTTP and interval implementations untouched.
-async function fixture(t,deliverBark,deliverHook,fetchFeed) {
+async function fixture(t,deliverBark,deliverHook) {
   t.mock.timers.enable({apis:['Date'],now})
   const dir=mkdtempSync(join(tmpdir(),'punchy-api-'))
   const db=join(dir,'db.json')
@@ -34,7 +34,7 @@ async function fixture(t,deliverBark,deliverHook,fetchFeed) {
   }
   let url,app
   async function start(){
-    app=createApp(dir,engine,deliverBark,{deliverHook,fetchFeed})
+    app=createApp(dir,engine,deliverBark,{deliverHook})
     app.server.listen(0,'127.0.0.1')
     await once(app.server,'listening')
     url='http://127.0.0.1:'+app.server.address().port
@@ -312,131 +312,6 @@ const dayMs=86400000
 const barkUrl='https://bark.example.test/TestDeviceKey1234567'
 const hookUrl='https://hook.example.test/private-token'
 
-test('reward bundle creates only five tasks, has no credential sources and respects cancelled login',async t=>{
-  const f=await fixture(t)
-  const {api}=f
-  assert.equal((await api('add-rewards')).added,5)
-  assert.equal((await api('add-rewards')).added,0)
-  const state=await api('state')
-  const tasks=state.tasks.filter(task=>task.kind!=='115')
-  assert.deepEqual(tasks.map(x=>x.kind),['jd','taobao','aliyunDev','microsoft','epic'])
-  assert.deepEqual(tasks.filter(x=>x.enabled).map(x=>x.kind),['taobao','aliyunDev','epic'])
-  for(const row of tasks){
-    assert.equal(row.hasCredential,false)
-    assert.equal(row.url,state.sites[row.kind].url)
-    assert.deepEqual(row.steps,[])
-    assert.equal(row.jitter,30)
-    assert.equal(row.end,'')
-    if(row.enabled)await api('open',{id:row.id},400)
-  }
-  const [jd]=tasks
-  await api('save',{...jd,url:'https://wrong.example',source:'dci',steps:[{type:'text',value:'领取'}]})
-  await api('open',{id:jd.id})
-  await api('close',{id:jd.id})
-  assert.equal(f.runs.length,0)
-  const find=async id=>(await api('state')).tasks.find(o=>o.id===id)
-  assert.equal((await find(jd.id)).enabled,false)
-  assert.equal((await find(jd.id)).url,'https://interact.jd.com/')
-  let outcome='login'
-  f.engine.run=async row=>{
-    assert.equal(row.source,'browser')
-    return {status:outcome,message:'Test status'}
-  }
-  async function verify(){
-    await api('open',{id:jd.id})
-    return api('close',{id:jd.id,replace:true})
-  }
-  assert.equal((await verify()).enabled,false)
-  outcome='action'
-  assert.equal((await verify()).enabled,true)
-  const pending=await find(jd.id)
-  assert.equal(pending.plan.status,'action')
-  assert.equal(pending.plan.done,false)
-  assert.equal(pending.plan.due,'')
-  await api('handled',{id:jd.id,at:pending.last.at},409)
-  await api('run',{id:jd.id,afterVisit:pending.last.at+1},409)
-  await api('run',{id:tasks[2].id,afterVisit:pending.last.at},409)
-  outcome='already'
-  assert.equal((await api('run',{id:jd.id,afterVisit:pending.last.at})).status,'already')
-  await api('run',{id:jd.id,afterVisit:pending.last.at},409)
-  assert.equal((await find(jd.id)).plan.done,true)
-  assert.equal((await api('add-sites')).added,4)
-  assert.equal((await api('add-rewards')).added,0)
-})
-
-test('a verified login before the first slot enables future checks without an early report',async t=>{
-  const f=await withNotifications(t,{events:['action']})
-  const {id}=await f.api('save',{...task,kind:'microsoft',enabled:false,times:['14:00']})
-  f.engine.run=async()=>({status:'action',message:'每日集还需完成 1 项'})
-  await f.api('open',{id})
-  const close=await f.api('close',{id,replace:true})
-  assert.equal(close.enabled,true)
-  assert.equal(close.result.status,'action')
-  assert.equal((await f.api('state')).digest.finished,0)
-  assert.equal(f.bark.length,0)
-  t.mock.timers.setTime(now+3600000)
-  await f.tick()
-  assert.equal(f.bark.length,1)
-  assert.match(f.bark[0].body,/每日集还需完成/)
-  assert.equal(f.bark[0].url,'https://rewards.bing.com/earn')
-  await f.tick()
-  assert.equal(f.bark.length,1)
-})
-
-test('Epic discovery and local reminders join one report, persist seen offers, and never claim success',async t=>{
-  const sent=[]
-  const promo={startDate:'2026-12-10T16:00:00Z',endDate:'2026-12-19T16:00:00Z',
-    discountSetting:{discountType:'PERCENTAGE',discountPercentage:0}}
-  const game={id:'sample',title:'Example Game',status:'ACTIVE',offerType:'BASE_GAME',productSlug:'example-game',
-    price:{totalPrice:{originalPrice:9900,discountPrice:0}},promotions:{promotionalOffers:[{promotionalOffers:[promo]}]}}
-  const f=await fixture(t,async(_,payload)=>{sent.push(payload);return true},undefined,
-    async()=>({data:{Catalog:{searchStore:{elements:[game]}}}}))
-  const {api}=f
-  await api('bark',{url:barkUrl,events:['action','success']})
-  await api('add-rewards')
-  const find=async kind=>(await api('state')).tasks.find(x=>x.kind===kind)
-  const epic=await find('epic')
-  assert.equal((await api('run',{id:epic.id,dry:true})).status,'ready')
-  assert.equal((await find('epic')).offers,undefined)
-  await f.tick()
-  const coins=await find('taobao')
-  assert.equal(coins.plan.status,'action')
-  assert.equal(coins.url,'https://huodong.taobao.com/wow/z/tbhome/pc-growth/tao-coin')
-  await f.tick()
-  const ali=await find('aliyunDev')
-  assert.equal(ali.plan.status,'action')
-  assert.equal(sent.length,0)
-  await f.tick()
-  assert.equal(sent.length,1)
-  assert.equal(sent[0].title,'Punchy 打卡汇总 · 待处理 3')
-  assert.ok(sent[0].body.includes(coins.url))
-  assert.match(sent[0].body,/developer\.aliyun\.com\/mission/)
-  assert.match(sent[0].body,/developer\.aliyun\.com\/score/)
-  assert.match(sent[0].body,/Example Game.*12-20 00:00/)
-  assert.match(sent[0].body,/store\.epicgames\.com\/zh-CN\/p\/example-game/)
-  assert.equal(sent[0].url,undefined)
-  assert.equal((await find('epic')).offers.length,1)
-  assert.equal((await find('epic')).plan.done,false)
-  await api('handled',{id:ali.id,at:ali.last.at+1},409)
-  await api('handled',{id:ali.id,at:ali.last.at})
-  await api('handled',{id:ali.id,at:ali.last.at},409)
-  assert.equal((await find('aliyunDev')).plan.status,'handled')
-  assert.equal((await find('aliyunDev')).plan.done,false)
-  await api('run',{id:epic.id},409)
-  await api('toggle',{id:ali.id,enabled:false})
-  await api('toggle',{id:coins.id,enabled:false})
-  await f.restart()
-  await f.tick()
-  t.mock.timers.setTime(now+dayMs)
-  await f.tick()
-  assert.equal((await find('epic')).plan.status,'idle')
-  assert.equal((await api('state')).digest.finished,1)
-  assert.equal(sent.length,1)
-  assert.equal(f.runs.length,0)
-  t.mock.timers.setTime(now+dayMs*4)
-  assert.deepEqual((await find('epic')).offers,[])
-})
-
 async function withNotifications(t,{events=['success','failed','login'],notify='all',zone='Asia/Shanghai'}={}) {
   const bark=[],hooks=[]
   const deliver=queue=>async (url,payload)=>{queue.push({url,...payload});return true}
@@ -445,6 +320,85 @@ async function withNotifications(t,{events=['success','failed','login'],notify='
   await f.api('settings',{zone,notify,hook:hookUrl})
   return {...f,bark,hooks}
 }
+
+test('upgrade archives only former built-in reward tasks before recovery and keeps the original digest',async t=>{
+  const f=await withNotifications(t)
+  const {api}=f
+  const kinds=['jd','taobao','aliyunDev','microsoft','epic']
+  const day='2026-12-16'
+  const kept=await api('save',{...task,name:'Epic',times:['08:00']})
+  await api('add-sites')
+  const previous=await api('state')
+  const file=join(f.dir,'profiles','prev-jd.json')
+  mkdirSync(join(f.dir,'profiles'),{recursive:true})
+  writeFileSync(file,'{"cookies":[]}')
+  await f.restart(data=>{
+    data.bark.events.push('action')
+    data.reports.pending.push(day)
+    data.reports.processed.push('2026-12-15')
+    data.history.push({id:kept.id,name:'Epic',day:'2026-12-15',trigger:'auto',status:'success'})
+    for(const [i,kind] of kinds.entries()){
+      const id='prev-'+kind
+      const last={day,time:'08:00',trigger:'auto',status:['running','action','handled','login','idle'][i],message:'retired-only'}
+      data.tasks.push({...task,kind,id,source:'browser',enabled:i!==3,steps:[],last})
+      data.history.push({id,...last})
+    }
+  })
+  const state=await api('state')
+  assert.deepEqual(state.tasks,previous.tasks)
+  assert.deepEqual(state.history.map(r=>r.id),[kept.id])
+  assert.deepEqual(state.bark,previous.bark)
+  assert.equal(state.digest.total,1)
+  assert.equal(state.digest.finished,0)
+  assert.doesNotMatch(JSON.stringify(state),/prev-jd|retired-only|retiredRewards/)
+  const read=()=>JSON.parse(readFileSync(f.db,'utf8'))
+  const archive=read().retiredRewards
+  assert.deepEqual(archive.tasks.map(t=>t.kind),kinds)
+  assert.ok(archive.tasks.every(t=>!t.enabled))
+  assert.equal(archive.history.length,5)
+  assert.equal(read().bark.url,barkUrl)
+  assert.deepEqual(read().reports.processed,['2026-12-15'])
+  for(const kind of kinds){
+    assert.equal(Object.hasOwn(state.sites,kind),false)
+    await api('save',{...task,kind,enabled:false},400)
+    for(const route of ['run','open','toggle','handled'])await api(route,{id:'prev-'+kind,enabled:true},404)
+  }
+  await api('add-rewards',{},404)
+  await api('bark',{events:['action']},400)
+  await f.tick()
+  await f.restart()
+  await f.tick()
+  assert.deepEqual(f.runs.map(r=>r.item.id),[kept.id])
+  assert.equal(f.events.length,0)
+  assert.deepEqual(read().retiredRewards,archive)
+  assert.equal(readFileSync(file,'utf8'),'{"cookies":[]}')
+  for(const out of [f.bark,f.hooks]){
+    assert.equal(out.length,1)
+    assert.match(out[0].body,/共 1 项.*\n成功  Epic/)
+    assert.doesNotMatch(out[0].body,/retired-only|待处理/)
+  }
+})
+
+test('retired-only pending reports end silently and stale Bark preferences clear even without reward tasks',async t=>{
+  const f=await withNotifications(t)
+  await f.restart(data=>{
+    data.bark.events=['action']
+    data.reports.pending=['2026-12-16']
+    data.tasks.push({...task,id:'old',kind:'taobao',last:{day:'2026-12-16',time:'08:00',status:'action'}})
+  })
+  await f.tick()
+  await f.restart(data=>{
+    assert.deepEqual(data.reports.pending,[])
+    assert.deepEqual(data.bark.events,[])
+    data.bark.events=['action','login']
+  })
+  await f.tick()
+  const state=await f.api('state')
+  assert.deepEqual(state.bark.events,['login'])
+  assert.equal(state.digest.total,0)
+  assert.equal(state.bark.hasUrl,true)
+  assert.equal(f.runs.length+f.bark.length+f.hooks.length,0)
+})
 
 test('Bark subscriptions filter each daily summary independently, stay private and can be cleared',async t=>{
   const messages=[]

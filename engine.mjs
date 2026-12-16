@@ -31,7 +31,7 @@ for (const cidr of [
 const unicast = new BlockList()
 unicast.addSubnet('2000::', 3, 'ipv6')
 
-export async function publicAddress(hostname) {
+async function publicAddress(hostname) {
   const host = hostname.replace(/^\[|\]$/g,'').replace(/\.$/,'')
   if (!isIP(host) && (!host.includes('.') || /\.(localhost|local|internal|lan|home|arpa)$/i.test(host))) return
   const records = isIP(host) ? [{address:host, family:isIP(host)}] : await Promise.race([
@@ -317,8 +317,8 @@ export class Engine {
   }
   async open(task,{automatic=false,dciState,fresh=false}={}) {
     const builtin=Object.hasOwn(sites,task.kind)
+    ensure(builtin || task.kind==='custom' || task.kind==='115','不支持的任务类型')
     const site=builtin?sites[task.kind]:null
-    ensure(!['offers','reminder'].includes(site?.mode),'该模板不使用登录浏览器')
     ensure(!site || task.url===site.url,'内置站点地址不正确')
     ensure(!['dci','stored'].includes(task.source)||(automatic && builtin && dciState),'旧会话不可用于交互登录')
     ensure(!this.browser && !this.proxy, '浏览器正在使用', 409)
@@ -377,11 +377,7 @@ export class Engine {
       if(dciState && outcome.status==='login'){
         outcome=result('login','登录已失效或需验证，请暂停任务后重新登录。')
       }
-      // A transient sign-in prompt should not replace an existing account's
-      // browser data with a guest session.
-      if(sites[task.kind]?.mode==='inspect' && !['action','already','ready'].includes(outcome.status))this.save=false
     } catch {
-      if(sites[task.kind]?.mode==='inspect')this.save=false
       outcome = progress.clicked ? unknown : result('failed','未完成页面检查，请检查网络、登录和操作规则')
     } finally {
       try { await this.close() }

@@ -27,6 +27,12 @@ async function fixture(t, render) {
   return {engine,dir}
 }
 
+test('unknown task kinds cannot open a retired template as a custom website',async t=>{
+  const {engine}=await fixture(t,()=>'<button>签到</button>')
+  await assert.rejects(engine.open({...custom,kind:'jd'}),/不支持的任务类型/)
+  assert.ok(!engine.browser && !engine.proxy)
+})
+
 test('non-public targets, credentials and non-web schemes are denied', async ()=>{
   for (const url of ['file:///etc/hosts','ftp://1.1.1.1','http://x:y@1.1.1.1','http://localhost','http://0x7f000001',
     'https://127.1','http://10.1.1.1','http://169.254.169.254','http://172.16.0.1','http://192.168.2.5',

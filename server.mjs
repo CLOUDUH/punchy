@@ -6,8 +6,7 @@ import {normalizeBark,sendBark} from './bark.mjs'
 import {report,trackExecution,collectReports,formatReport} from './digest.mjs'
 import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {sites,dciSites,rewardSites,noBrowser} from './sites.mjs'
-import {runEpic,currentEpicResult} from './epic.mjs'
+import {sites} from './sites.mjs'
 import {readDci,parseDci,readCredential,writeCredential,clearCredential,runAliDci} from './dci.mjs'
 import {Engine,postJSON} from './engine.mjs'
 import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone,defaultJitter} from './model.mjs'
@@ -15,7 +14,27 @@ import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone,def
 const token=()=>randomBytes(24).toString('hex')
 const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
 
-export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,fetchFeed,deliverHook=postJSON}={}) {
+// The five retired templates never claimed rewards. Remove their tasks before
+// recovery or scheduling so an old task cannot fall through to generic clicks.
+// The existing atomic database write saves this local archive with the upgrade.
+function retireRewardTasks(data) {
+  if(data.bark?.events)data.bark.events=data.bark.events.filter(event=>event!=='action')
+  const kinds=new Set(['jd','taobao','aliyunDev','microsoft','epic'])
+  const retired=data.tasks.filter(t=>kinds.has(t.kind))
+  if(!retired.length)return
+  const ids=new Set(retired.map(t=>t.id))
+  const archive=data.retiredRewards??={tasks:[],history:[]}
+  for(const t of retired){
+    t.enabled=false
+    archive.tasks.push(t)
+    delete data.dciBindings[t.id]
+  }
+  archive.history.push(...data.history.filter(row=>ids.has(row.id)))
+  data.tasks=data.tasks.filter(t=>!ids.has(t.id))
+  data.history=data.history.filter(row=>!ids.has(row.id))
+}
+
+export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON}={}) {
   // Do not re-read an entire mounted configuration on every dashboard poll.
   const dci=readDci(dciPath)
   mkdirSync(dir,{recursive:true,mode:0o700})
@@ -28,6 +47,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   data.ranges ??= []
   data.reports ??= {pending:[],processed:[]}
   data.dciBindings ??= {}
+  retireRewardTasks(data)
   const linked=t=>t.source==='dci'||t.source==='stored'
   const credential=t=>t.source==='stored'?readCredential(dir,t.id,t.kind):
     t.source==='dci'?dci[t.kind]:undefined
@@ -46,14 +66,8 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     delete t.dciChanged
   }
   function publicTask(t){
-    const {source,seenOffers,...task}=t
-    if(rewardSites[t.kind]?.mode==='inspect')task.profileSaved=existsSync(join(dir,'profiles',t.id+'.json'))
-    if(task.offers){
-      const {active,last}=currentEpicResult(t,t.last)
-      task.offers=active
-      task.last=last
-    }
-    return {...task,hasCredential:!!credential(t),plan:plan(task,data.settings)}
+    const {source,...task}=t
+    return {...task,hasCredential:!!credential(t),plan:plan(t,data.settings)}
   }
   function confirmRefresh(t,body){
     ensure(t.kind!=='iqiyi','爱奇艺原会员签到已下线，仅可检查入口')
@@ -155,10 +169,10 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     const {hook}=data.settings
     ensure(hook && await deliverHook(hook,{title,body,status}),'通知服务未返回成功状态')
   }
-  async function pushBark(title,body,url) {
+  async function pushBark(title,body) {
     const channel=data.bark
     let ok=false
-    try { ok=!!(channel.url && await deliverBark(channel.url,{title,body,...(url?{url}:{})})) }
+    try { ok=!!(channel.url && await deliverBark(channel.url,{title,body})) }
     catch { /* Never log a URL containing a device key. */ }
     if(data.bark===channel) {
       channel.notice={ok,at:Date.now()}
@@ -176,7 +190,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       const jobs=[]
       const {notify:mode,hook}=data.settings
       if(hook && mode!=='off'){
-        const payload=formatReport(batch,mode==='all'?['success','failed','login','action']:['failed','login'])
+        const payload=formatReport(batch,mode==='all'?['success','failed','login']:['failed','login'])
         if(payload){
           const persist=ok=>{if(data.settings.hook===hook)persistNotice(ok)}
           jobs.push(notify(payload.title,payload.body,payload.status).then(()=>persist(true),()=>persist(false)))
@@ -184,7 +198,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       }
       if(data.bark.url){
         const payload=formatReport(batch,data.bark.events)
-        if(payload)jobs.push(pushBark(payload.title,payload.body,payload.url))
+        if(payload)jobs.push(pushBark(payload.title,payload.body))
       }
       await Promise.all(jobs)
     }
@@ -198,51 +212,26 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       throw new Problem('登录信息已变化，已自动暂停，请核对后再试')
     }
     const p=plan(t,data.settings)
-    const dry=trigger==='dry',check=trigger==='check'
-    if(!dry && !check) {
+    const dry=trigger==='dry'
+    if(!dry) {
       ensure(!p.done,'今天已完成，无需重复执行',409)
       ensure((!t.end||p.day<=t.end) && (!t.start||p.day>=t.start),'不在任务日期范围内')
-      if(noBrowser(t))ensure(!(t.last?.day===p.day && ['handled','action','idle'].includes(t.last.status)),'今天已检查，请查看任务卡片',409)
     }
     busy={id:t.id,mode:trigger}
     const entry={trigger,at:Date.now(),...local(p.zone),zone:p.zone,status:'running'}
     try {
-      if(!dry && !check){ t.last=entry;trackExecution(data,t,entry);save() }
+      if(!dry){ t.last=entry;trackExecution(data,t,entry);save() }
       let result
       try {
-        if(t.kind==='epic')result=await runEpic(t,{dry,fetchFeed})
-        else if(rewardSites[t.kind]?.mode==='reminder')result=dry
-          ?{status:'ready',message:'本地提醒已就绪，未访问网站'}
-          :{status:'action',message:rewardSites[t.kind].reminder}
-        else if(t.kind==='aliyun' && !creds)result={status:'login',message:'未保存阿里云盘刷新令牌，请在编辑任务中填写或导入原配置。'}
+        if(t.kind==='aliyun' && !creds)result={status:'login',message:'未保存阿里云盘刷新令牌，请在编辑任务中填写或导入原配置。'}
         else if(linked(t) && !creds)result={status:'login',message:'登录信息不可用，请重新登录或导入原配置。'}
         else if(t.kind==='v2ex' && creds?.badProxy)result={status:'failed',message:'原代理设置不兼容，仅支持无认证的内网 HTTP 代理。未改为直连。'}
         else if(t.kind==='aliyun'){
           result=await runAliDci(dir,creds,{id:t.id,day:p.day,dry,today:()=>local(p.zone).day},aliRequest)
         }else result=await engine.run({...t,zone:p.zone},{day:p.day,dry,dciState:creds})
       }
-      catch {result={status:dry||check?'failed':'unknown',message:'浏览器异常退出，请核对网站状态'}}
-      if(t.kind==='epic' && result.offers && !dry){
-        const seen=new Set(t.seenOffers)
-        t.offers=result.offers
-        const fresh=t.offers.filter(o=>!seen.has(o.id))
-        if(fresh.length)entry.newOffers=fresh.map(o=>o.id)
-        // If the daily report already went out, keep new games eligible for
-        // tomorrow's report while still free.
-        if(p.today && !data.reports.processed.includes(p.day)){
-          t.seenOffers=[...seen,...fresh.map(o=>o.id)].slice(-200)
-        }
-      }
+      catch {result={status:dry?'failed':'unknown',message:'浏览器异常退出，请核对网站状态'}}
       Object.assign(entry,{status:result.status,message:result.message})
-      if(check){
-        // Only a verified daily state can start the schedule. A login check
-        // before today's slot must not consume it or send an early digest.
-        if(['already','action'].includes(entry.status) && (!t.end || p.day<=t.end))t.enabled=true
-        if(t.last?.day===p.day || (plan(t,data.settings).today && entry.time>=p.actualTimes[0])){
-          t.last=entry
-          trackExecution(data,t,entry)
-        }
-      }
       record(t,entry)
       save()
       if(!dry) await flushReports()
@@ -256,7 +245,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     try {
       await session.chain
       const t=session.replaceTask
-      await engine.close({discard:(!!t||session.inspect)&&!replace})
+      await engine.close({discard:!!t&&!replace})
       if(t && replace){
         t.source='browser'
         bindSession(t)
@@ -325,7 +314,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       }
       if(path==='/api/bark'){
         const {events}=body
-        ensure(Array.isArray(events) && events.every(e=>['success','failed','login','action'].includes(e)),'请检查 Bark 通知选项')
+        ensure(Array.isArray(events) && events.every(e=>['success','failed','login'].includes(e)),'请检查 Bark 通知选项')
         const previous=data.bark
         const url=body.clear===true?'':body.url?normalizeBark(body.url):previous.url
         const enabled=body.clear===true?[]:[...new Set(events)]
@@ -357,15 +346,9 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         return send({ok:true})
       }
       if(path==='/api/import')return send(importSessions(body))
-      if(path==='/api/add-sites'||path==='/api/add-rewards'){
-        const group=path==='/api/add-sites'?dciSites:rewardSites
-        const added=Object.keys(group).filter(kind=>!data.tasks.some(t=>t.kind===kind))
-          .map(kind=>{
-            const task=templateTask(kind)
-            if(group===dciSites)return useExisting(task)
-            task.enabled=noBrowser(task)
-            return task
-          })
+      if(path==='/api/add-sites'){
+        const added=Object.entries(sites).filter(([kind])=>!data.tasks.some(t=>t.kind===kind))
+          .map(([kind])=>useExisting(templateTask(kind)))
         ensure(added.length+data.tasks.length<=100,'剩余任务名额不足')
         data.tasks.push(...added)
         save();return send({added:added.length})
@@ -381,7 +364,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         }
         const item=validate(body,t,sites)
         if(Object.hasOwn(sites,item.kind)) {
-          ensure(!item.enabled || t?.enabled || (!t && noBrowser(item)),'请先保存暂停的任务，再从看板启用')
+          ensure(!item.enabled || t?.enabled,'请先保存暂停的任务，再从看板启用')
           if(!t)useExisting(item)
           if(item.kind==='aliyun' && body.refreshToken){
             ensure(!item.enabled && !t?.enabled,'请先暂停任务再更新授权')
@@ -400,16 +383,11 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       }
       ensure(t,'找不到任务',404)
       if(path==='/api/run'){
-        if(Object.hasOwn(body,'afterVisit')){
-          ensure(rewardSites[t.kind]?.mode==='inspect' && !body.dry && t.enabled &&
-            plan(t,data.settings).status==='action' && t.last.at===body.afterVisit,
-            '该任务已更新，本次不再复查',409)
-        }
         if(!body.dry)confirmRefresh(t,body)
         return send(await execute(t,body.dry?'dry':'manual'))
       }
       if(path==='/api/open') {
-        ensure(!['aliyun','iqiyi'].includes(t.kind) && !noBrowser(t),'此模板无需打开浏览器')
+        ensure(!['aliyun','iqiyi'].includes(t.kind),'此模板无需打开浏览器')
         ensure(!linked(t)||!t.enabled,'请先暂停任务再重新登录')
         ensure(!busy && !stopping,'浏览器正在使用',409)
         busy={id:t.id,mode:'open'}
@@ -418,21 +396,13 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
           await engine.open({...t,source:'browser',zone:effectiveZone(t,data.settings)},{fresh:linked(t)})
           const viewer=token()
           res.setHeader('Set-Cookie','punchy_view='+viewer+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=1200')
-          live={replaceTask:linked(t)?t:null,inspect:rewardSites[t.kind]?.mode==='inspect',sid:viewer,peer:req.socket.remoteAddress,start:Date.now(),last:Date.now(),chain:Promise.resolve()}
+          live={replaceTask:linked(t)?t:null,sid:viewer,peer:req.socket.remoteAddress,start:Date.now(),last:Date.now(),chain:Promise.resolve()}
         } catch {busy=null;throw new Problem('无法启动浏览器或打开站点，请检查网址、网络与容器日志')}
         return send({ok:true})
       }
       if(['/api/shot','/api/input','/api/close'].includes(path)){
         ensure(own && busy?.id===t.id,'登录窗口已关闭，请重新打开',409)
-        if(path==='/api/close'){
-          const verify=live.inspect && body.replace===true
-          await release(body.replace===true)
-          if(verify){
-            const result=await execute(t,'check')
-            return send({ok:true,result,enabled:t.enabled})
-          }
-          return send({ok:true})
-        }
+        if(path==='/api/close'){await release(body.replace===true);return send({ok:true})}
         const shot=path==='/api/shot'
         if(!shot) live.last=Date.now()
         const job=live.chain.then(()=>shot?engine.shot():engine.input(body.action))
@@ -442,13 +412,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         return shot?send(result,200,'image/jpeg'):send({ok:true})
       }
       ensure(t.id!==busy?.id,'任务正在使用中')
-      if(path==='/api/handled'){
-        const {day,time}=local('Asia/Shanghai')
-        ensure(noBrowser(t) && t.last?.day===day && t.last.status==='action' && t.last.at===body.at,
-          '待处理记录已变化，请刷新后再试',409)
-        t.last={day,time,zone:'Asia/Shanghai',trigger:'handled',at:Date.now(),status:'handled',message:'已手动标记处理，未核验权益到账'}
-        record(t,t.last)
-      } else if(path==='/api/delete'){
+      if(path==='/api/delete'){
         rmSync(join(dir,'profiles',t.id+'.json'),{force:true})
         rmSync(join(dir,'profiles',t.id+'.json.tmp'),{force:true})
         clearCredential(dir,t.id)
