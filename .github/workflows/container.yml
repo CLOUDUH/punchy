@@ -26,12 +26,25 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Run Node and browser tests
+      - name: Match the container's Chinese fonts for screenshot tests
         run: |
+          if ! fc-list : family | grep -F 'Noto Sans CJK SC' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+          fc-list : family | grep -F 'Noto Sans CJK SC' >/dev/null
+      - name: Run Node and browser tests
+        shell: bash
+        run: |
+          set -o pipefail
           npm ci --ignore-scripts --no-audit --no-fund
           export CHROME_PATH="$(command -v google-chrome)"
           test -x "$CHROME_PATH"
-          node --test --test-concurrency=3 tests/*.test.mjs
+          if ! node --test --test-concurrency=3 --test-reporter=tap tests/*.test.mjs | tee "$RUNNER_TEMP/punchy.tap"; then
+            # Surface failing case names in the check summary, without publishing raw traces.
+            sed -n 's/^not ok /::error::Test failed /p' "$RUNNER_TEMP/punchy.tap"
+            exit 1
+          fi
           node scripts/portainer.mjs
       - name: Validate stacks and build the local image
         run: |
