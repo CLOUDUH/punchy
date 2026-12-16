@@ -10,8 +10,10 @@ import {createApp} from '../server.mjs'
 function fixture(){
   const sites={jd:'京东每日签到',taobao:'淘宝淘金币',aliyunDev:'阿里云开发者社区',microsoft:'Microsoft Rewards',epic:'Epic'}
   const results=Object.entries(sites).flatMap(([kind,name])=>[
-    {kind,name,scenario:'正常',caseId:kind+'-ok',outcome:'success',clicks:['打开','模拟签到'],before:'待测试',after:'模拟完成',pass:true},
-    {kind,name,scenario:'中断',caseId:kind+'-stop',outcome:'failed',clicks:[],before:'验证',after:'<停止>',pass:true}
+    {kind,name,scenario:'正常',caseId:'normal',outcome:'success',expected:'success',clicks:['打开','模拟签到'],before:'待测试',after:'模拟完成',pass:true},
+    ...['repeat','login','verify','rollover','guard'].map(caseId=>({
+      kind,name,scenario:'中断',caseId,outcome:'failed',expected:'failed',clicks:[],before:'验证',after:'<停止>',pass:true
+    }))
   ])
   const startedAt='2026-01-01T00:00:00Z'
   return {version:1,simulated:true,startedAt,finishedAt:startedAt,browser:'Chromium',offline:true,requests:0,
@@ -57,7 +59,7 @@ test('settings simulation runs only on demand, shows traces, exports only test d
   await click('模拟点击测试')
   await dialog.getByText(/正在使用独立浏览器/).waitFor()
   waiting.resolve()
-  await dialog.getByText('测试通过 · 10/10 项检查通过').waitFor()
+  await dialog.getByText('测试通过 · 30/30 项检查通过').waitFor()
   assert.deepEqual(calls,[['POST',{},'1']])
   assert.equal(await dialog.locator('details').count(),5)
   await dialog.locator('summary').first().click()
@@ -72,10 +74,10 @@ test('settings simulation runs only on demand, shows traces, exports only test d
   assert.equal(await dialog.locator('details').count(),0)
 
   await page.setViewportSize({width:360,height:700})
-  payload.results[2].pass=false
+  payload.results[6].pass=false
   payload.passed--
   await click('模拟点击测试')
-  await dialog.getByText('测试未通过 · 9/10 项检查通过').waitFor()
+  await dialog.getByText('测试未通过 · 29/30 项检查通过').waitFor()
   assert.match(await group.innerText(),/淘宝淘金币/)
   assert.equal(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth),true)
   await click('关闭')
@@ -84,6 +86,16 @@ test('settings simulation runs only on demand, shows traces, exports only test d
   await dialog.getByText(/离线隔离检查未通过/).waitFor()
   assert.match(await dialog.innerText(),/测试未通过/)
   await click('关闭')
+  for(const problem of ['missing','duplicate','mismatch']){
+    payload=fixture()
+    if(problem==='missing'){payload.results.pop();payload.total--;payload.passed--}
+    if(problem==='duplicate')payload.results[1]=payload.results[0]
+    if(problem==='mismatch')payload.results[0].outcome='failed'
+    await click('模拟点击测试')
+    await dialog.getByText('测试报告不完整，请重新测试。').waitFor()
+    assert.equal(await dialog.locator('footer').count(),0)
+    await click('关闭')
+  }
   payload=null
   await click('模拟点击测试')
   await dialog.getByText('浏览器使用中',{exact:true}).waitFor()
@@ -99,6 +111,6 @@ test('settings simulation runs only on demand, shows traces, exports only test d
   waiting.resolve()
   await page.waitForLoadState('networkidle')
   assert.equal(await dialog.isVisible(),false)
-  assert.equal(calls.length,5)
+  assert.equal(calls.length,8)
   assert.deepEqual(unexpected,[])
 })

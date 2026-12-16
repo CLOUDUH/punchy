@@ -203,15 +203,19 @@ async function simulate(){
     if(!panel.isConnected||!modal.open)return
     const {results,passed,total,requests}=report
     const groups=new Map(['jd','taobao','aliyunDev','microsoft','epic'].map(kind=>[kind,[]]))
+    const cases=['normal','repeat','login','verify','rollover','guard']
     const invalid=Error('测试报告不完整，请重新测试。')
     if(report.version!==1||report.simulated!==true||!Array.isArray(results)||total!==results.length||
-      !Number.isSafeInteger(requests)||requests<0)throw invalid
+      total!==groups.size*cases.length||!Number.isSafeInteger(requests)||requests<0)throw invalid
     for(const row of results){
-      if(!groups.has(row.kind)||typeof row.pass!=='boolean'||!Array.isArray(row.clicks))throw invalid
-      groups.get(row.kind).push(row)
+      const rows=groups.get(row?.kind)
+      if(!rows||!cases.includes(row.caseId)||rows.some(item=>item.caseId===row.caseId)||
+        typeof row.pass!=='boolean'||!Array.isArray(row.clicks)||!row.expected||
+        (row.pass&&row.outcome!==row.expected))throw invalid
+      rows.push(row)
     }
     const sites=[...groups.values()]
-    if(sites.some(rows=>!rows.length)||passed!==results.filter(r=>r.pass).length)throw invalid
+    if(passed!==results.filter(r=>r.pass).length)throw invalid
     const isolated=report.offline===true&&requests===0
     const ok=isolated&&passed===total
     panel.innerHTML=`<h3 class="${ok?'':'failed'}">${ok?'测试通过':'测试未通过'} · ${passed}/${total} 项检查通过</h3>
