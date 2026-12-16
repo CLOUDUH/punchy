@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url'
 import {sites} from './sites.mjs'
 import {readDci,parseDci,readCredential,writeCredential,clearCredential,runAliDci} from './dci.mjs'
 import {Engine,postJSON} from './engine.mjs'
+import {runSimulation} from './simulation.mjs'
 import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone,defaultJitter} from './model.mjs'
 
 const token=()=>randomBytes(24).toString('hex')
@@ -34,7 +35,7 @@ function retireRewardTasks(data) {
   data.history=data.history.filter(row=>!ids.has(row.id))
 }
 
-export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON}={}) {
+export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON,simulate=runSimulation}={}) {
   // Do not re-read an entire mounted configuration on every dashboard poll.
   const dci=readDci(dciPath)
   mkdirSync(dir,{recursive:true,mode:0o700})
@@ -291,6 +292,14 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       try {body=JSON.parse(Buffer.concat(buf).toString())} catch {}
       ensure(body && typeof body==='object','无效请求')
       ensure(allowed(req),'访问范围已更改',403)
+      if(path==='/api/simulate'){
+        ensure(!Array.isArray(body) && !Object.keys(body).length,'离线测试不接受外部参数')
+        ensure(!busy && !stopping,'浏览器正在使用，请稍后再试',409)
+        busy={mode:'simulate'}
+        try { return send(await simulate()) }
+        catch { throw new Problem('离线测试未完成，请检查 Chromium 和容器资源',503) }
+        finally { busy=null }
+      }
       // The cookie only isolates an open interactive website window between devices.
       const sid=req.headers.cookie?.match(/(?:^|;\s*)punchy_view=([0-9a-f]{48})(?:;|$)/)?.[1]
       const own=!!live && live.sid===sid && live.peer===req.socket.remoteAddress

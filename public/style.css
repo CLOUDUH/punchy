@@ -131,6 +131,18 @@ button.switch[aria-checked=true]{background:#07936c;justify-content:flex-end;pad
 .preferences .actions{margin-top:auto;position:relative;border:0;padding-top:35px;flex-wrap:wrap}
 .preferences .actions::before{content:'';position:absolute;top:19px;inset-inline:0;border-top:1px solid var(--line)}
 .preferences #preferences{grid-column:1/-1}
+.preferences .lab{grid-column:1/-1;flex-direction:row;gap:20px;align-items:center;justify-content:space-between}
+dialog.simulation{width:610px}
+.simulation .block{overflow-wrap:anywhere}
+.simulation h3{color:var(--green)}
+.simulation h3.failed{color:var(--red)}
+.simulation details{margin-top:12px;border:1px solid var(--line);border-radius:10px}
+.simulation summary{margin:0;padding:12px 14px;line-height:27px;color:var(--ink)}
+.simulation summary .badge{float:right;margin-left:8px}
+.simulation details[open] summary{background:var(--bg);border-radius:10px 10px 0 0}
+.simulation .trace{padding:11px 14px;border-top:1px solid var(--line);font-size:14px}
+.simulation .trace p{margin:4px 0}
+.simulation .trace b{color:var(--ink)}
 .setting-title{display:flex;align-items:center;gap:10px}
 .setting-title .i{width:21px;height:21px;color:var(--green)}
 .setting-title .badge{margin-left:auto}
@@ -255,6 +267,8 @@ dialog.viewer{width:min(1050px,96vw)}
   .event{padding:15px;gap:10px;font-size:13px}
   .block{padding:22px}
   .preferences .block{padding:18px}
+  .preferences .lab{flex-direction:column;align-items:stretch;gap:14px}
+  .simulation .block{padding:16px}
   .bark-events label.inline{padding:10px 8px;gap:7px;flex-wrap:wrap}
   .preferences .actions{gap:8px;justify-content:flex-start}
   .body,.choices{padding:5px 15px 15px}.choices{grid-template-columns:1fr;gap:8px;padding-top:15px}

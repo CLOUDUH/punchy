@@ -13,7 +13,7 @@ const { scope, frame, success, login, steps } = preset()
 export const default115 = { scope, frame, success, login, steps }
 const desktop = { width:1200, height:800 }
 const keys = new Set('Tab Enter Escape Backspace Delete ArrowLeft ArrowRight ArrowUp ArrowDown Home End PageUp PageDown'.split(' '))
-const executablePath = process.env.CHROME_PATH || (process.platform === 'darwin'
+export const executablePath = process.env.CHROME_PATH || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium')
 
 // Only public destinations. Reject mixed answers and IPv6 transition ranges.
@@ -273,7 +273,7 @@ async function visit(page,url,builtin=false) {
   if (!response?.ok()) return result('failed','页面无法访问，请检查网址、网络和登录状态')
 }
 
-async function execute(page,task,dry,day,progress,today) {
+export async function executeSteps(page,task,dry,day,progress,today) {
   const daily = task.kind === '115'
   const actions = daily ? task.steps.slice(0,1) : task.steps
   if (dry) {
@@ -372,7 +372,7 @@ export class Engine {
       if(!outcome){
         const page=this.context.pages()[0]
         outcome=builtin ? await runners[task.kind](page,task,{dry,day,progress,today}) :
-          await execute(page,task,dry,day,progress,today)
+          await executeSteps(page,task,dry,day,progress,today)
       }
       if(dciState && outcome.status==='login'){
         outcome=result('login','登录已失效或需验证，请暂停任务后重新登录。')

@@ -62,6 +62,11 @@ jobs:
           const state=await api('state');
           assert.equal(state.tasks.filter(t=>t.hasCredential && !t.enabled).length,2);
           assert.equal(JSON.stringify(state).includes('fixture-only-value'),false);
+          const simulation = await api('simulate');
+          assert.equal(simulation.offline, true);
+          assert.equal(simulation.requests, 0);
+          assert.equal(simulation.total, 30);
+          assert.equal(simulation.passed, simulation.total);
           const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
           try {
             const page = await browser.newPage();

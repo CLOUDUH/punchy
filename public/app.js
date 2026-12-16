@@ -19,6 +19,7 @@ const paths={
   lan:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
   bell:'M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3zM10 21h4',
   upload:'M4 15v5h16v-5M12 16V4m-5 5 5-5 5 5',
+  download:'M4 15v5h16v-5M12 4v12m-5-5 5 5 5-5',
   list:'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11'
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
@@ -163,10 +164,67 @@ const barkEvents={success:['打卡成功','含当天已打卡'],failed:['打卡�
 function settings(v) {
   v.innerHTML=`<div class="heading"><h1>系统设置</h1></div><section class="columns preferences">
     <form class="panel block" id="access"></form><form class="panel block" id="bark"></form>
-    <form class="panel block" id="preferences"></form></section>`
+    <form class="panel block" id="preferences"></form>
+    <section class="panel block lab">
+      <div><div class="setting-title">${icon('browser')}<h2>离线测试</h2></div>
+        <p>在本地样例页测试京东、淘宝淘金币、阿里云开发者社区、Microsoft Rewards 和 Epic 的点击流程。<br>不访问真实平台，不使用登录信息，也不会领取奖励。</p></div>
+      ${action('simulate','模拟点击测试','play','tint')}
+    </section></section>`
   accessPanel($('#access'))
   barkPanel($('#bark'))
   generalPanel($('#preferences'))
+}
+function simulationGroup(rows){
+  const passed=rows.filter(r=>r.pass).length
+  const outcomes={success:'模拟完成',already:'已完成，跳过',login:'需登录或验证',unknown:'未确认',failed:'已停止'}
+  return `<details ${passed===rows.length?'':'open'}>
+    <summary><span class="badge ${passed===rows.length?'done':'failed'}">${passed}/${rows.length} 项通过</span>${esc(rows[0].name)}</summary>
+    ${rows.map(r=>`<div class="trace">
+      <strong>${esc(r.scenario)}</strong> <small>${esc(r.caseId)}</small>
+      <p>${esc(r.before)} → <b>${r.clicks.length?'点击「'+r.clicks.map(esc).join('」→「')+'」':'未点击'}</b> → ${esc(r.after)}</p>
+      <small>${r.pass?'通过':'未通过'} · ${esc(outcomes[r.outcome]||r.outcome)}${!r.pass&&r.expected?' · 预期'+esc(outcomes[r.expected]||r.expected):''}</small>
+    </div>`).join('')}
+  </details>`
+}
+function downloadSimulation(report){
+  const fields=['version','simulated','startedAt','finishedAt','browser','offline','requests','passed','total','results',
+    'kind','name','scenario','caseId','outcome','expected','clicks','before','after','pass']
+  const link=document.createElement('a')
+  link.download='punchy-simulation.json'
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(report,fields,2)],{type:'application/json'}))
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
+async function simulate(){
+  show('模拟点击测试','<section class="block" role="status">正在使用独立浏览器测试本地样例页…</section>','simulation')
+  const panel=$('.simulation [role=status]')
+  try{
+    const report=await api('simulate')
+    if(!panel.isConnected||!modal.open)return
+    const {results,passed,total,requests}=report
+    const groups=new Map(['jd','taobao','aliyunDev','microsoft','epic'].map(kind=>[kind,[]]))
+    const invalid=Error('测试报告不完整，请重新测试。')
+    if(report.version!==1||report.simulated!==true||!Array.isArray(results)||total!==results.length||
+      !Number.isSafeInteger(requests)||requests<0)throw invalid
+    for(const row of results){
+      if(!groups.has(row.kind)||typeof row.pass!=='boolean'||!Array.isArray(row.clicks))throw invalid
+      groups.get(row.kind).push(row)
+    }
+    const sites=[...groups.values()]
+    if(sites.some(rows=>!rows.length)||passed!==results.filter(r=>r.pass).length)throw invalid
+    const isolated=report.offline===true&&requests===0
+    const ok=isolated&&passed===total
+    panel.innerHTML=`<h3 class="${ok?'':'failed'}">${ok?'测试通过':'测试未通过'} · ${passed}/${total} 项检查通过</h3>
+      <p>浏览器版本 ${esc(report.browser)} · 外部请求 ${requests} 次${isolated?'':' · 离线隔离检查未通过'}</p>
+      <p>展开站点查看点击记录。结果仅反映本地样例表现，无法证明线上可用或已获平台授权。</p>
+      ${sites.map(simulationGroup).join('')}`
+    modal.insertAdjacentHTML('beforeend',`<footer><small>关闭前可导出本次结果</small><i></i><button class="primary" type="button">${icon('download')}导出 JSON</button></footer>`)
+    $('.simulation footer button').onclick=()=>downloadSimulation(report)
+  }catch(e){
+    if(!panel.isConnected||!modal.open)return
+    panel.textContent='测试未完成，请稍后重试。'
+    error(e)
+  }
 }
 // Reload just the saved panel so editing a second form never discards unsaved input.
 async function savePanel(form,path,body,renderPanel,message) {
@@ -583,6 +641,7 @@ document.addEventListener('click',async e=>{
     switch(key){
       case 'nav':tab=btn.dataset.tab;historyId='';await refresh();break
       case 'new':choose();break
+      case 'simulate':await simulate();break
       case 'import':importPanel();break
       case 'addSites':{
         const {added}=await api('add-sites')
