@@ -273,7 +273,7 @@ async function visit(page,url,builtin=false) {
   if (!response?.ok()) return result('failed','页面无法访问，请检查网址、网络和登录状态')
 }
 
-export async function executeSteps(page,task,dry,day,progress,today) {
+export async function executeSteps(page,task,dry,day,progress,today,afterClick) {
   const daily = task.kind === '115'
   const actions = daily ? task.steps.slice(0,1) : task.steps
   if (dry) {
@@ -296,6 +296,7 @@ export async function executeSteps(page,task,dry,day,progress,today) {
     if (today() !== day) return progress.clicked ? unknown : result('failed','日期已切换，未点击。请按新日期检查')
     progress.clicked = true
     await state.target.click({timeout:5000})
+    if (afterClick) await afterClick()
   }
   if (!progress.clicked) return result('failed','请添加一个点击步骤')
   const confirmed = result('success',daily ? '刷新后已确认当日 115 报名' : '已点击并确认成功标记')

@@ -9,11 +9,13 @@ import {fileURLToPath} from 'node:url'
 import {sites} from './sites.mjs'
 import {readDci,parseDci,readCredential,writeCredential,clearCredential,runAliDci} from './dci.mjs'
 import {Engine,postJSON} from './engine.mjs'
-import {runSimulation} from './simulation.mjs'
+import {runSimulation,demoTemplates,runDemo} from './simulation.mjs'
 import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone,defaultJitter} from './model.mjs'
 
 const token=()=>randomBytes(24).toString('hex')
-const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
+const demoChoices=demoTemplates.map(({kind,name})=>({kind,name}))
+const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml',
+  '/demo':'text/html','/demo.js':'text/javascript','/demo.css':'text/css'}
 
 // The five retired templates never claimed rewards. Remove their tasks before
 // recovery or scheduling so an old task cannot fall through to generic clicks.
@@ -35,7 +37,7 @@ function retireRewardTasks(data) {
   data.history=data.history.filter(row=>!ids.has(row.id))
 }
 
-export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON,simulate=runSimulation}={}) {
+export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON,simulate=runSimulation,demo=runDemo}={}) {
   // Do not re-read an entire mounted configuration on every dashboard poll.
   const dci=readDci(dciPath)
   mkdirSync(dir,{recursive:true,mode:0o700})
@@ -282,21 +284,32 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       const path=req.url
       if(req.method==='GET' && path==='/health') return send({ok:true})
       if(req.method==='GET' && Object.hasOwn(staticTypes,path)) {
-        return send(readFileSync(new URL('./public'+(path==='/'?'/index.html':path),import.meta.url)),200,staticTypes[path]+'; charset=utf-8')
+        const file=path==='/demo'?'/demo.html':path==='/'?'/index.html':path
+        return send(readFileSync(new URL('./public'+file,import.meta.url)),200,staticTypes[path]+'; charset=utf-8')
       }
       ensure(req.headers['x-punchy']==='1' && req.method==='POST' && req.headers['content-type']==='application/json','无效请求',403)
-      const limit=path==='/api/import'?256*1024:65536
+      const limit=path==='/api/import'?256*1024:path.startsWith('/api/demo')?1024:65536
       let size=0,buf=[]
       for await(const b of req){size+=b.length;ensure(size<=limit,'请求太大',413);buf.push(b)}
       let body
       try {body=JSON.parse(Buffer.concat(buf).toString())} catch {}
       ensure(body && typeof body==='object','无效请求')
       ensure(allowed(req),'访问范围已更改',403)
-      if(path==='/api/simulate'){
-        ensure(!Array.isArray(body) && !Object.keys(body).length,'离线测试不接受外部参数')
+      if(path==='/api/demo-templates'){
+        ensure(!Array.isArray(body)&&!Object.keys(body).length,'演示模板不接受参数')
+        return send({templates:demoTemplates})
+      }
+      if(path==='/api/simulate'||path==='/api/demo'){
+        const presentation=path==='/api/demo'
+        const {kind,caseId}=body
+        if(presentation){
+          const valid=kind==='all'?caseId==='normal':
+            demoTemplates.some(t=>t.kind===kind&&t.scenarios.some(c=>c.caseId===caseId))
+          ensure(!Array.isArray(body)&&Object.keys(body).length===2&&valid,'请使用内置演示模板和场景')
+        }else ensure(!Array.isArray(body)&&!Object.keys(body).length,'离线测试不接受外部参数')
         ensure(!busy && !stopping,'浏览器正在使用，请稍后再试',409)
         busy={mode:'simulate'}
-        try { return send(await simulate()) }
+        try { return send(presentation?await demo(kind,caseId):await simulate()) }
         catch { throw new Problem('离线测试未完成，请检查 Chromium 和容器资源',503) }
         finally { busy=null }
       }
@@ -307,7 +320,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         const {hook,...settings}=data.settings
         const {url,events,notice}=data.bark
         const {rows,...digest}=report(data)
-        return send({sites,digest,access:allowed.describe(req),bark:{hasUrl:!!url,events,notice},settings:{...settings,hasHook:!!hook},notice:data.notice,
+        return send({sites,demoChoices,digest,access:allowed.describe(req),bark:{hasUrl:!!url,events,notice},settings:{...settings,hasHook:!!hook},notice:data.notice,
           tasks:data.tasks.map(publicTask),history:data.history,
           now:local(settings.zone),busy,own,template:preset()})
       }

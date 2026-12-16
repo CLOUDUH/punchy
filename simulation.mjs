@@ -4,7 +4,7 @@ import {chromium} from 'playwright-core'
 import {fileURLToPath} from 'node:url'
 import {resolve} from 'node:path'
 import {executeSteps,executablePath} from './engine.mjs'
-import {local,offset} from './model.mjs'
+import {ensure,local,offset} from './model.mjs'
 
 const models=[
   {kind:'jd',name:'京东每日签到',steps:['模拟签到'],start:'今日未签',finish:'已记录模拟签到',
@@ -23,6 +23,12 @@ const cases=[
   ['login','未登录','login'],['verify','要求验证','login'],
   ['rollover','点击前跨日','failed'],['guard','特定异常','failed']
 ]
+// Public display data is separate from the definitions used for execution.
+const scenarioName=(model,id,label)=>id==='guard'?model.guard:label
+export const demoTemplates=models.map(model=>({
+  kind:model.kind,name:model.name,steps:[...model.steps],start:model.start,finish:model.finish,
+  scenarios:cases.map(([caseId,label])=>({caseId,scenario:scenarioName(model,caseId,label)}))
+}))
 const markup=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <style>
@@ -72,7 +78,7 @@ async function prepare(page,model,caseId){
   },{model,id:caseId})
 }
 
-async function checkModel(browser,model,day,monitor,capture){
+async function checkModel(browser,model,day,monitor,{capture,selected}){
   const context=await browser.newContext({
     offline:true,serviceWorkers:'block',acceptDownloads:false,locale:'zh-CN',
     viewport:{width:600,height:219},deviceScaleFactor:1.5
@@ -85,6 +91,8 @@ async function checkModel(browser,model,day,monitor,capture){
     const suite=[]
     for(const [caseId,label,expected] of cases){
       // Repeat the operation against the actual state produced by the first case.
+      const setup=selected==='repeat' && caseId==='normal'
+      if(selected && caseId!==selected && !setup)continue
       if(caseId!=='repeat')await prepare(page,model,caseId)
       const guard=caseId==='guard', partial=guard && model.mode==='partial'
       const task={
@@ -95,8 +103,16 @@ async function checkModel(browser,model,day,monitor,capture){
       const before=await page.locator('#state').innerText()
       const count=await page.evaluate(()=>window.trace.length)
       if(capture && caseId==='normal')await capture(model.kind,'before',await page.screenshot())
+      // Record the actual view after each click, including the middle of a two-step flow.
+      const frames=[]
+      const record=selected===caseId ? async()=>{
+        if(page.url()!=='about:blank')throw new Error('Unexpected demo page')
+        const state=await page.locator('#state').innerText()
+        frames.push({state,png:(await page.screenshot()).toString('base64')})
+      } : undefined
+      if(record)await record()
       const today=()=>caseId==='rollover'?offset(day,1):day
-      const status=await executeSteps(page,task,false,day,{clicked:false},today)
+      const status=await executeSteps(page,task,false,day,{clicked:false},today,record)
       const after=await page.locator('#state').innerText()
       const clicks=await page.evaluate(from=>window.trace.slice(from),count)
       if(capture && caseId==='normal')await capture(model.kind,'after',await page.screenshot())
@@ -106,10 +122,16 @@ async function checkModel(browser,model,day,monitor,capture){
         guard&&!partial?model.blocked:model.start
       const final=caseId==='normal'?model.finish:partial?model.blocked:initial
       const pass=page.url()==='about:blank' && status.status===want && before===initial &&
-        after===final && clicks.length===sequence.length && sequence.every((button,i)=>clicks[i]===button)
+        after===final && clicks.length===sequence.length && sequence.every((button,i)=>clicks[i]===button) &&
+        (!record || (frames.length===clicks.length+1 && frames[0].state===before &&
+          frames.at(-1).state===after && (frames.length<3 || frames[1].state===model.middle)))
+      if(setup){
+        if(!pass)throw new Error('Demo prerequisite failed')
+        continue
+      }
       suite.push({
-        kind:model.kind,name:model.name,caseId,scenario:guard?model.guard:label,
-        outcome:status.status,expected:want,clicks,before,after,pass
+        kind:model.kind,name:model.name,caseId,scenario:scenarioName(model,caseId,label),
+        outcome:status.status,expected:want,clicks,before,after,pass,...(record?{frames}:{})
       })
     }
     return suite
@@ -119,6 +141,18 @@ async function checkModel(browser,model,day,monitor,capture){
 // Capture, if supplied by a local test, receives only the static fixture images.
 // Neither this helper nor the HTTP route accepts an account or an external URL.
 export async function runSimulation(capture){
+  return runOffline(models,{capture})
+}
+
+export async function runDemo(kind,caseId){
+  const group=kind==='all' ? models : models.filter(model=>model.kind===kind)
+  ensure(group.length && cases.some(([id])=>id===caseId) && (kind!=='all'||caseId==='normal'),
+    '请选择有效的演示模板和场景')
+  const report=await runOffline(group,{selected:caseId})
+  return {...report,kind,caseId}
+}
+
+async function runOffline(group,options){
   const start=new Date()
   const browser=await chromium.launch({
     executablePath,headless:true,chromiumSandbox:process.platform!=='linux',timeout:20000,
@@ -128,7 +162,7 @@ export async function runSimulation(capture){
   const timeout=setTimeout(()=>browser.close().catch(()=>{}),45000)
   try{
     const day=local('Asia/Shanghai',start).day
-    const results=(await Promise.all(models.map(m=>checkModel(browser,m,day,monitor,capture)))).flat()
+    const results=(await Promise.all(group.map(m=>checkModel(browser,m,day,monitor,options)))).flat()
     if(monitor.requests!==0)throw new Error('Unexpected request in offline fixture')
     return {
       version:1,simulated:true,startedAt:start.toISOString(),finishedAt:new Date().toISOString(),

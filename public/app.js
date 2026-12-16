@@ -202,7 +202,7 @@ async function simulate(){
     const report=await api('simulate')
     if(!panel.isConnected||!modal.open)return
     const {results,passed,total,requests}=report
-    const groups=new Map(['jd','taobao','aliyunDev','microsoft','epic'].map(kind=>[kind,[]]))
+    const groups=new Map(state.demoChoices.map(({kind})=>[kind,[]]))
     const cases=['normal','repeat','login','verify','rollover','guard']
     const invalid=Error('测试报告不完整，请重新测试。')
     if(report.version!==1||report.simulated!==true||!Array.isArray(results)||total!==results.length||
@@ -360,6 +360,11 @@ function choose(){
   const missing=services.filter(kind=>!state.tasks.some(t=>t.kind===kind))
   show('新建任务',`<section class="choices">
     ${choices.map(([kind,title,desc])=>`<button data-action="template" data-kind="${kind}">${siteMark(kind)}<span><b>${title}</b><small>${desc}</small></span>${icon('arrow')}</button>`).join('')}
+    </section>
+    <section class="demo-links">
+      <div><b>离线演示模板</b><a href="/demo" target="_blank" rel="noopener">打开演示页 ${icon('arrow')}</a></div>
+      <p>在本地样例页回放点击过程，不使用账号或创建定时任务。</p>
+      <div>${state.demoChoices.map(({kind,name})=>`<a href="/demo#${esc(kind)}" target="_blank" rel="noopener">${esc(name)}</a>`).join('')}</div>
     </section>
     <div class="add-sites">
       <div><b>已有 DailyCheckIn 配置？</b><p>直接导入登录信息，无需复制 Cookie。</p></div>

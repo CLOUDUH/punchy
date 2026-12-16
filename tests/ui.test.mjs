@@ -55,6 +55,8 @@ test('dashboard: templates, credentials, filtered import, login, digest, mobile 
   const preview=dialog.locator('#windowPreview')
   const fits=()=>dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)
   assert.equal(await dialog.locator('.choices button').count(),6)
+  assert.deepEqual(await dialog.locator('.demo-links a').evaluateAll(links=>links.map(a=>a.getAttribute('href'))),
+    ['/demo','/demo#jd','/demo#taobao','/demo#aliyunDev','/demo#microsoft','/demo#epic'])
   assert.ok(await fits())
   await snap('picker-mobile',false)
   await page.getByText('通用网页').click()

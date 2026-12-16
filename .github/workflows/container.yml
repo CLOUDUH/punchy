@@ -67,6 +67,12 @@ jobs:
           assert.equal(simulation.requests, 0);
           assert.equal(simulation.total, 30);
           assert.equal(simulation.passed, simulation.total);
+          for (const url of ['/demo','/demo.css','/demo.js']) assert.ok((await fetch(base+url)).ok);
+          const demo = await api('demo',{kind:'all',caseId:'normal'});
+          assert.equal(demo.passed,5);
+          assert.equal(demo.requests,0);
+          assert.equal(demo.results.flatMap(row=>row.frames).length,12);
+          assert.deepEqual((await api('state')).history,state.history);
           const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
           try {
             const page = await browser.newPage();
