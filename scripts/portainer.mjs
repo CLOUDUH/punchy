@@ -21,7 +21,7 @@ const output=read('Dockerfile').toString()
     'sites.mjs','community.mjs','aliyun.mjs','iqiyi.mjs','dci.mjs','online.mjs','epic-offers.mjs','THIRD_PARTY_NOTICES'
   ])+'\n'+inline([
     'public/index.html','public/style.css',
-    'public/app.js','public/icon.svg','public/hills.svg'
+    'public/app.js','public/watch.js','public/icon.svg','public/hills.svg'
   ]))
 assert(!/^COPY /m.test(output))
 const dir=new URL('dist/',root)

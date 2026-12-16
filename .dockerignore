@@ -19,6 +19,7 @@
 !public/
 public/*
 !public/app.js
+!public/watch.js
 !public/style.css
 !public/icon.svg
 !public/hills.svg

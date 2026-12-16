@@ -14,7 +14,7 @@ import {getEpicOffers} from './epic-offers.mjs'
 import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone,defaultJitter} from './model.mjs'
 
 const token=()=>randomBytes(24).toString('hex')
-const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
+const staticTypes={'/':'text/html','/app.js':'text/javascript','/watch.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
 
 // The five retired templates never claimed rewards. Remove their tasks before
 // recovery or scheduling so an old task cannot fall through to generic clicks.
@@ -54,6 +54,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   const pinned=Array.isArray(data.pinned)?data.pinned:[]
   data.pinned=[...new Set(pinned.filter(k=>typeof k==='string'&&Object.hasOwn(onlineSites,k)))]
   const linked=t=>t.source==='dci'||t.source==='stored'
+  const watchable=t=>!linked(t) && ['115','v2ex','fnos','custom'].includes(t.kind)
   const credential=t=>t.source==='stored'?readCredential(dir,t.id,t.kind):
     t.source==='dci'?dci[t.kind]:undefined
   const fingerprint=value=>value && createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -72,7 +73,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   }
   function publicTask(t){
     const {source,...task}=t
-    return {...task,hasCredential:!!credential(t),plan:plan(t,data.settings)}
+    return {...task,hasCredential:!!credential(t),watchable:watchable(t),plan:plan(t,data.settings)}
   }
   function confirmRefresh(t,body){
     ensure(t.kind!=='iqiyi','爱奇艺原会员签到已下线，仅可检查入口')
@@ -208,7 +209,18 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       await Promise.all(jobs)
     }
   }
-  async function execute(t,trigger) {
+  // Subscribers are scoped to one task and one scheduled slot. Registering
+  // never runs the task or changes when it is due. A changed session,
+  // schedule or manual takeover invalidates the pending observation.
+  const waiting=new Map()
+  function cancelWait(t){
+    const view=waiting.get(t)
+    if(view){
+      waiting.delete(t)
+      view.cancel()
+    }
+  }
+  async function execute(t,trigger,{onStage,enableOnSuccess=false}={}) {
     ensure(!busy && !stopping,'浏览器正在使用，请稍后再试',409)
     const creds=credential(t)
     if(pauseChanged(t,creds)){
@@ -222,6 +234,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       ensure(!p.done,'今天已完成，无需重复执行',409)
       ensure((!t.end||p.day<=t.end) && (!t.start||p.day>=t.start),'不在任务日期范围内')
     }
+    if(trigger!=='auto')cancelWait(t)
     busy={id:t.id,mode:trigger}
     const entry={trigger,at:Date.now(),...local(p.zone),zone:p.zone,status:'running'}
     try {
@@ -233,10 +246,15 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         else if(t.kind==='v2ex' && creds?.badProxy)result={status:'failed',message:'原代理设置不兼容，仅支持无认证的内网 HTTP 代理。未改为直连。'}
         else if(t.kind==='aliyun'){
           result=await runAliDci(dir,creds,{id:t.id,day:p.day,dry,today:()=>local(p.zone).day},aliRequest)
-        }else result=await engine.run({...t,zone:p.zone},{day:p.day,dry,dciState:creds})
+        }else result=await engine.run({...t,zone:p.zone},{day:p.day,dry,dciState:creds,...(onStage?{onStage}:{})})
       }
       catch {result={status:dry?'failed':'unknown',message:'浏览器异常退出，请核对网站状态'}}
       Object.assign(entry,{status:result.status,message:result.message})
+      if(enableOnSuccess && ['success','already'].includes(entry.status)){
+        t.enabled=true
+        bindSession(t)
+        trackExecution(data,t,entry)
+      }
       record(t,entry)
       save()
       if(!dry) await flushReports()
@@ -264,10 +282,14 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     if(stopping) return
     const now=Date.now()
     if(live && (now-live.last>5*60000 || now-live.start>20*60000)) await release()
+    for(const [task,view] of waiting)if(!view.valid())cancelWait(task)
     if(busy) return
     const t=data.tasks.find(x=>plan(x,data.settings).due)
-    if(t) await execute(t,'auto')
-    else await flushReports()
+    if(!t)return flushReports()
+    const view=waiting.get(t)
+    if(!view)return execute(t,'auto')
+    waiting.delete(t)
+    await view.run()
   }
   const timer=setInterval(()=>tick().catch(()=>console.error('调度异常，请检查数据卷和浏览器')),10000)
   timer.unref()
@@ -404,12 +426,59 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
             item.source='stored'
           }
         }
-        if(t) Object.assign(t,item)
+        if(t) {cancelWait(t);Object.assign(t,item)}
         else data.tasks.push(item)
         bindSession(t||item)
         save();return send({id:item.id,hasCredential:!!credential(item)})
       }
       ensure(t,'找不到任务',404)
+      if(path==='/api/watch'||path==='/api/start'||path==='/api/watch-next'){
+        ensure(!Array.isArray(body)&&Object.keys(body).length===1&&watchable(t),'只支持使用浏览器登录的打卡任务')
+        const enableOnSuccess=path==='/api/start'
+        if(enableOnSuccess)ensure(!t.enabled,'任务已经启用，请刷新后再试',409)
+        // This response is the only viewer. Never put a frame in busy, live,
+        // task history, notifications, or the interactive login endpoints.
+        const write=event=>{
+          if(res.destroyed||res.writableEnded)return
+          if(!allowed(req)){res.destroy();return}
+          if(!res.headersSent)res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8'})
+          res.write(JSON.stringify(event)+'\n')
+        }
+        const stream=({stage,step,image})=>{
+          if(!['opened','ready','clicked','verified','already'].includes(stage))return
+          const event={type:'stage',stage,at:Date.now()}
+          if(Number.isInteger(step)&&step>0&&step<=12)event.step=step
+          if(['ready','verified','already'].includes(stage)&&typeof image==='string'&&
+            image.length<=256*1024&&image.startsWith('/9j/')&&/^[A-Za-z0-9+/]+=*$/.test(image))event.image=image
+          write(event)
+        }
+        const run=async()=>{
+          try {
+            const entry=await execute(t,path==='/api/watch-next'?'auto':'manual',{onStage:stream,enableOnSuccess})
+            write({type:'result',entry,enabled:t.enabled,next:plan(t,data.settings).next})
+          } catch(err) {
+            if(!res.headersSent)throw err
+            write({type:'error',error:'执行记录未能确认，请先到网站核对结果。'})
+          }
+          res.end()
+        }
+        if(path!=='/api/watch-next')return await run()
+        const {next,day,zone}=plan(t,data.settings)
+        ensure(!stopping&&busy?.id!==t.id&&!waiting.has(t),'任务正在使用或已有人等待观看',409)
+        ensure(t.enabled&&next.startsWith(day+' '),'今天没有待执行的计划',409)
+        const view={
+          run,
+          valid:()=>!res.destroyed&&allowed(req)&&effectiveZone(t,data.settings)===zone&&plan(t,data.settings).next===next,
+          cancel:()=>{
+            write({type:'error',error:'任务或计划发生变化，已停止观看。请刷新看板。'})
+            res.end()
+          }
+        }
+        waiting.set(t,view)
+        res.once('close',()=>{if(waiting.get(t)===view)waiting.delete(t)})
+        write({type:'waiting',next})
+        return
+      }
       if(path==='/api/run'){
         if(!body.dry)confirmRefresh(t,body)
         return send(await execute(t,body.dry?'dry':'manual'))
@@ -418,6 +487,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         ensure(!['aliyun','iqiyi'].includes(t.kind),'此模板无需打开浏览器')
         ensure(!linked(t)||!t.enabled,'请先暂停任务再重新登录')
         ensure(!busy && !stopping,'浏览器正在使用',409)
+        cancelWait(t)
         busy={id:t.id,mode:'open'}
         try {
           // Re-login always starts clean. Imported cookies are never exposed in an interactive window.
@@ -441,6 +511,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       }
       ensure(t.id!==busy?.id,'任务正在使用中')
       if(path==='/api/delete'){
+        cancelWait(t)
         rmSync(join(dir,'profiles',t.id+'.json'),{force:true})
         rmSync(join(dir,'profiles',t.id+'.json.tmp'),{force:true})
         clearCredential(dir,t.id)
@@ -451,6 +522,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         if(body.enabled===true) {
           confirmRefresh(t,body)
         }
+        cancelWait(t)
         t.enabled=body.enabled===true
         bindSession(t)
       } else throw new Problem('未知请求',404)
@@ -463,6 +535,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   const server=createServer(handle)
   async function stop(){
     stopping=true;clearInterval(timer)
+    for(const task of waiting.keys())cancelWait(task)
     const closed=new Promise(r=>server.close(r))
     await release()
     await engine.shutdown()

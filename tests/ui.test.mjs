@@ -56,7 +56,7 @@ test('dashboard: templates, credentials, filtered import, login, digest, mobile 
   const fits=()=>dialog.evaluate(el=>el.scrollWidth<=el.clientWidth)
   assert.equal(await dialog.locator('.choices').count(),1)
   assert.deepEqual(await dialog.locator('.choices button').evaluateAll(buttons=>buttons.map(b=>b.dataset.kind)),
-    ['115','v2ex','fnos','aliyun','iqiyi','jd','taobao','aliyunDev','microsoft','epic','custom'])
+    ['115','v2ex','fnos','aliyun','iqiyi','custom'])
   assert.equal(await dialog.locator('.demo-links,.add-sites').count(),0)
   assert.equal(await dialog.locator('.modalhead .picker-tools button').count(),2)
   assert.ok(await fits())

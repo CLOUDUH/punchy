@@ -106,6 +106,7 @@ button.switch[aria-checked=true]{background:#07936c;justify-content:flex-end;pad
 .details>div{display:grid;gap:7px;align-content:start}
 .details span{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:13px}
 .details .i{width:16px;height:16px}
+.details .next-slot{justify-self:start;font-size:13px;color:var(--green);padding:0 3px;height:25px;margin-left:-3px}
 .details strong{font-weight:550;font-size:14px}
 .details small{background:#f2f6f6;border-radius:5px;padding:3px 6px}
 .details strong small{display:inline-block;white-space:nowrap}
@@ -260,7 +261,27 @@ summary{margin:18px 0 0;font-size:14px;font-weight:550;color:var(--green)}
 #times .i{width:14px}
 .error{margin:12px 0;color:var(--red);font-size:14px}
 dialog .error{padding:0 24px;scroll-margin-top:75px}
+dialog.watch{width:min(550px,94vw)}
+.watch-head{display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}
+.watch-head strong{font-size:17px}
+#stages{margin:18px 0 0;padding:0 14px;list-style:none;overflow:auto;max-height:43svh;scrollbar-width:thin;border-radius:12px;background:var(--bg)}
+#stages:empty{display:none}
+#stages li{position:relative;display:grid;grid-template-columns:auto 1fr;gap:8px 21px;align-items:center;padding:12px 0}
+#stages li+li{border-top:1px solid var(--line)}
+#stages time{color:var(--muted);font-size:12px}
+#stages span{position:relative;font-size:14px;font-weight:550}
+#stages span:before{position:absolute;content:'';width:7px;height:7px;left:-14px;top:7px;background:#94b5ad;border-radius:50%}
+#stages [data-stage=clicked] span:before,#stages [data-stage=verified] span:before,#stages [data-stage=already] span:before{background:var(--green)}
+#stages img{grid-column:2;display:block;max-width:100%;max-height:105px;object-fit:contain;border-radius:6px;box-shadow:0 0 0 1px var(--line)}
+#outcome{font-size:15px;color:var(--ink);margin-top:18px;overflow-wrap:anywhere}
+#planHint{margin-top:4px}
 dialog.viewer{width:min(1050px,96vw)}
+.viewer footer,.editor footer{flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:450px){
+  .viewer footer,.editor footer{gap:6px}
+  .viewer footer button,.editor footer button{font-size:13px;padding:0 10px}
+  .viewer footer .i{display:none}
+}
 .remote{padding:14px 20px}
 .tools{flex-wrap:wrap}
 .tools input,.tools b{min-width:100px;flex:1;overflow-wrap:anywhere}

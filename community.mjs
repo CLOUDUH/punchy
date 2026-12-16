@@ -102,13 +102,13 @@ async function inspect(page,kind,day) {
   if(!(v2?v2Origins.has(url.origin):url.origin==='https://club.fnnas.com'))return login
   if(url.pathname==='/signin' || url.searchParams.get('mod')==='logging' ||
      await page.locator('a.top[href^="/signin"]:visible,a[href*="mod=logging"][href*="action=login"]:visible').count() ||
-     await page.locator('form[action*="/signin"]:visible,#lsform:visible,#loginform:visible,input[type=password]:visible').count() ||
+     await page.locator('form[action*="/signin"]:visible,#lsform:visible,#loginform:visible,input[type=password]:visible,input[autocomplete="one-time-code"]:visible').count() ||
      await page.getByText(verifyText).filter({visible:true}).count())return login
   return v2?v2ex(page,day,url):fnos(page,url,day)
 }
 
 async function observe(page,kind,day,verify=false) {
-  const end=Date.now()+3500
+  const end=performance.now()+3500
   do {
     const state=await inspect(page,kind,day)
     if(state?.status)return state
@@ -117,7 +117,7 @@ async function observe(page,kind,day,verify=false) {
       return state
     }
     await wait(200)
-  } while(Date.now()<end)
+  } while(performance.now()<end)
   return changed
 }
 
@@ -125,10 +125,18 @@ export async function runCommunity(page,task,{dry,day,progress,today}) {
   const {kind}=task
   if(!Object.hasOwn(communitySites,kind) || task.url!==communitySites[kind].url)return changed
   try {
+    if(progress.report) {
+      // Only a short, exact completion label may be shown. Avoid capturing
+      // the surrounding community page or the user's balance.
+      progress.marker = (kind==='v2ex'
+        ? page.locator('#Main').getByText(/^每日登[录錄入][奖獎][励勵]已[领領]取$/)
+        : page.getByText(/^(今日已打卡|今日已签到|已签到)$/)).filter({visible:true})
+    }
     const first=await observe(page,kind,day)
     if(today()!==day)return stale
     if(!first.target)return first
     if(dry)return ready
+    if(progress.report)await progress.report('ready',first.target)
     // Revalidate immediately before the single click; never retry a possibly
     // completed action in this invocation, including navigation timeouts.
     const state=await inspect(page,kind,day)
@@ -137,6 +145,7 @@ export async function runCommunity(page,task,{dry,day,progress,today}) {
     if(today()!==day)return stale
     progress.clicked=true
     await state.target.click({timeout:5000})
+    if(progress.report)await progress.report('clicked')
     await wait(650)
     if(today()!==day)return unknown
     // A fresh read of the canonical page verifies the persisted result.

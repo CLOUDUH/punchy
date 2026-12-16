@@ -179,6 +179,60 @@ const variants = ['免费报名','立即报名','报名好运天天见','免费�
   '马上报名','马上报名好运天天见','今天免费报名']
 const normalize = s=>s.replace(/\s+/g,'')
 const only = async loc=>await loc.count() === 1 && await loc.isEnabled()
+const dailyButton = page=>page.locator('footer[aria-label="报名操作"] button[type="button"][class*="DailyLuckActivity_signup_control__"]:visible')
+
+// An observer only gets an isolated button / completion label. Never fall back
+// to a viewport capture or expose a locator, its attributes, or the page URL.
+async function preview(target) {
+  if (await target.count()!==1) return
+  const node = await target.elementHandle({timeout:500})
+  try {
+    await node.scrollIntoViewIfNeeded({timeout:750})
+    const safe = el=>{
+      if (window!==window.top || !el.isConnected || el.isContentEditable ||
+          el.matches('input:not([type=button]):not([type=submit]),textarea,select,img,svg,canvas,video,iframe') ||
+          el.querySelector('input,textarea,select,[contenteditable],img,canvas,video,iframe')) return false
+      if (document.querySelector('input[type=password],input[autocomplete="one-time-code"]')?.getClientRects().length ||
+          /请先登录|扫码登录|请完成验证|安全验证|人机验证|Verify you are human/i.test(document.body.innerText)) return false
+      const label = (el.tagName==='INPUT' ? el.value : el.innerText || '').trim()
+      if (!label || label.length>80 || /@|\d{7,}|https?:|密码|登录验证|验证码|扫码登录|安全验证|人机验证/i.test(label)) return false
+      const {x,y,width,height}=el.getBoundingClientRect()
+      return width>0 && height>0 && width<=560 && height<=128 &&
+        el.contains(document.elementFromPoint(x+width/2,y+height/2))
+    }
+    if (!await node.evaluate(safe)) return
+    const bytes = await node.screenshot({type:'jpeg',quality:88,timeout:1200})
+    if (await node.evaluate(safe)) return bytes.toString('base64')
+  } finally { await node.dispose() }
+}
+
+function observer(onStage) {
+  let step = 0
+  return async (stage,target)=>{
+    const event = {stage}
+    if (stage==='ready') step++
+    if (stage==='ready' || stage==='clicked') event.step = step
+    if (target) {
+      const image = await preview(target).catch(()=>undefined)
+      if (image) event.image = image
+    }
+    // A failed capture or disconnected viewer must never turn a submission
+    // into a retry, or interrupt verification of a click already made.
+    try { await onStage(event) } catch {}
+  }
+}
+
+// CSS selectors can keep matching while a control changes its label or
+// destination. Compare inside Chromium so those values never leave the page.
+async function rememberAction(target) {
+  return target.evaluateHandle(el=>{
+    const read = node=>JSON.stringify([node.tagName,node.innerText,node.getAttribute('aria-label'),
+      node.getAttribute('href'),node.getAttribute('onclick'),node.getAttribute('formaction'),
+      node.matches('input[type=button],input[type=submit]') ? node.value : null])
+    const expected = read(el)
+    return node=>node===el && read(node)===expected
+  })
+}
 
 async function inspect115(page,task,day) {
   const u = new URL(page.url())
@@ -187,7 +241,7 @@ async function inspect115(page,task,day) {
   }
   const date = page.locator('[class*="DailyLuckActivity_period_date__"]:visible')
   const header = page.locator('[class*="DailyLuckActivity_period_heading__"]:visible')
-  const button = page.locator('footer[aria-label="报名操作"] button[type="button"][class*="DailyLuckActivity_signup_control__"]:visible')
+  const button = dailyButton(page)
   if (await date.count() !== 1 || await button.count() !== 1 || await header.count() !== 1) return
   const label = normalize(await date.innerText())
   const dateParts = label.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日.*报名日期[（(]北京时间[）)]/)
@@ -231,17 +285,18 @@ function targetFor(page,task,step,day) {
 }
 async function inspect(page,task,day,step) {
   if (new URL(page.url()).origin !== new URL(task.url).origin) return needLogin
+  if (await page.locator('input[type=password]:visible,input[autocomplete="one-time-code"]:visible').count() ||
+      await page.getByText(/扫码登录|请先登录|登录后参与|安全验证|请完成验证|人机验证|Verify you are human/i).filter({visible:true}).count()) return needLogin
   if (task.kind === '115') {
-    if (await page.getByText(/扫码登录|请先登录|登录后参与|安全验证|请完成验证/).filter({visible:true}).count()) return needLogin
     return inspect115(page,task,day)
   }
-  const marker = substitute(task.success,day)
-  if (await rootFor(page,task).getByText(marker).filter({visible:true}).count()) return already
   if (task.login) {
     const text = substitute(task.login,day)
     if (await page.getByText(text).filter({visible:true}).count() ||
         (task.frame && await page.frameLocator(selector(task.frame)).getByText(text).filter({visible:true}).count())) return needLogin
   }
+  const marker = substitute(task.success,day)
+  if (await rootFor(page,task).getByText(marker).filter({visible:true}).count()) return already
   if (!step || step.type === 'delay') return ready
   const target = targetFor(page,task,step,day)
   if (step.type === 'wait' ? await target.count() : await only(target)) return { ...ready, target }
@@ -249,18 +304,24 @@ async function inspect(page,task,day,step) {
 
 // Wait for client-side rendering. Require a stable first actionable state.
 async function observe(page,task,day,{step,verify=false,timeout=8000,settle=0}={}) {
-  const end = Date.now()+timeout
+  const end = performance.now()+timeout
   let firstReady
   do {
-    const state = await inspect(page,task,day,step)
+    // A redirect after submission can replace the document during a read.
+    // Retry only the read-only verification in the original timeout window.
+    let state
+    try {state = await inspect(page,task,day,step)}
+    catch(err){
+      if(!verify || page.isClosed() || !/Execution context was destroyed|because of a navigation/i.test(err.message))throw err
+    }
     if (state?.status === 'already' || state?.status === 'login') return state
     if (!verify && state?.status === 'failed') return state
     if (!verify && state?.status === 'ready') {
-      firstReady ??= Date.now()
-      if (Date.now()-firstReady >= settle) return state
+      firstReady ??= performance.now()
+      if (performance.now()-firstReady >= settle) return state
     } else firstReady = undefined
     await delay(250)
-  } while (Date.now()<end)
+  } while (performance.now()<end)
   return result('failed',task.kind==='115'
     ? '未识别当日报名状态，请检查登录、日期和报名按钮文字'
     : '未找到唯一可用的目标，请检查登录、页面范围和步骤')
@@ -286,7 +347,19 @@ export async function executeSteps(page,task,dry,day,progress,today,afterClick) 
       await delay(Number(step.value))
       continue
     }
-    const state = await observe(page,task,day,{step,settle:progress.clicked ? 0 : 1000})
+    let state = await observe(page,task,day,{step,settle:progress.clicked ? 0 : 1000})
+    if (progress.report && state.status==='ready' && step.type!=='wait') {
+      const same = step.type==='css' ? await rememberAction(state.target) : null
+      try {
+        await progress.report('ready',state.target)
+        // Capture and delivery can take time. Recheck the real page and
+        // completion marker after both, before allowing a click.
+        state = await inspect(page,task,day,step)
+        if (!state || (same && state.target && !await state.target.evaluate((node,check)=>check(node),same))) {
+          state = result('failed','页面在点击前已变化，未操作')
+        }
+      } finally { await same?.dispose() }
+    }
     if (state.status === 'already' && progress.clicked) break
     if (state.status !== 'ready') return progress.clicked ? unknown : state
     if (step.type === 'wait') continue
@@ -296,6 +369,7 @@ export async function executeSteps(page,task,dry,day,progress,today,afterClick) 
     if (today() !== day) return progress.clicked ? unknown : result('failed','日期已切换，未点击。请按新日期检查')
     progress.clicked = true
     await state.target.click({timeout:5000})
+    if (progress.report) await progress.report('clicked')
     if (afterClick) await afterClick()
   }
   if (!progress.clicked) return result('failed','请添加一个点击步骤')
@@ -358,7 +432,7 @@ export class Engine {
       throw err
     }
   }
-  async run(task,{dry=false,day,dciState}={}) {
+  async run(task,{dry=false,day,dciState,onStage}={}) {
     const progress = { clicked:false }
     let outcome
     try {
@@ -372,8 +446,17 @@ export class Engine {
       outcome=await this.open(task,{automatic:true,dciState,fresh:retired})
       if(!outcome){
         const page=this.context.pages()[0]
+        if (!dry && !dciState && typeof onStage==='function' && ['115','custom','v2ex','fnos'].includes(task.kind)) {
+          progress.report = observer(onStage)
+          await progress.report('opened')
+        }
         outcome=builtin ? await runners[task.kind](page,task,{dry,day,progress,today}) :
           await executeSteps(page,task,dry,day,progress,today)
+        if (progress.report && ['success','already'].includes(outcome.status)) {
+          const marker = builtin ? progress.marker : task.kind==='115' ? dailyButton(page) :
+            rootFor(page,task).getByText(substitute(task.success,day),{exact:true}).filter({visible:true})
+          await progress.report(outcome.status==='already'?'already':'verified',marker)
+        }
       }
       if(dciState && outcome.status==='login'){
         outcome=result('login','登录已失效或需验证，请暂停任务后重新登录。')
