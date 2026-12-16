@@ -17,6 +17,7 @@ const fndone='<a class="btna" href="plugin.php?id=zqlj_sign&amp;sign=abc123">今
 async function fixture(t,kind,initial,completed,{url=communitySites[kind].url}={}) {
   const task={kind,url:communitySites[kind].url}
   const page=await browser.newPage()
+  if(kind==='fnos')await page.addInitScript(()=>{window.discuz_uid='42'})
   page.setDefaultTimeout(2500)
   t.after(()=>page.close())
   const counts={actions:0,entries:0}
@@ -94,5 +95,20 @@ test('off-origin base URL blocks an otherwise plausible community action',async 
 test('fnOS guest login links take precedence over an available sign button',async t=>{
   const {run,counts}=await fixture(t,'fnos','<a href="member.php?mod=logging&amp;action=login">登录</a>'+fnbutton,fndone)
   assert.deepEqual(await run(),{status:'login',clicked:false})
+  assert.equal(counts.actions,0)
+})
+
+test('fnOS guest with a visible sign link and hidden login form must never be actionable',async t=>{
+  const {run,counts,page}=await fixture(t,'fnos','<form hidden id="lsform"><input type=password></form>'+fnbutton,fndone)
+  for(const uid of [0,'0','']){
+    await page.evaluate(v=>{window.discuz_uid=v},uid)
+    for(const dry of [true,false])assert.deepEqual(await run(dry),{status:'login',clicked:false})
+  }
+  await page.evaluate(()=>{delete window.discuz_uid})
+  assert.deepEqual(await run(),{status:'failed',clicked:false})
+  await page.evaluate(()=>{window.discuz_uid=42;document.title='2026年12月15日 - 天天打卡 飞牛私有云论坛 fnOS'})
+  assert.deepEqual(await run(),{status:'failed',clicked:false})
+  await page.evaluate(()=>{document.title='2026年12月16日 - 天天打卡 飞牛私有云论坛 fnOS'})
+  assert.deepEqual(await run(true),{status:'ready',clicked:false})
   assert.equal(counts.actions,0)
 })

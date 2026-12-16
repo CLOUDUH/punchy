@@ -67,8 +67,18 @@ async function v2ex(page,day,url) {
   return {target}
 }
 
-async function fnos(page,url) {
+async function fnos(page,url,day) {
   if(url.pathname!=='/plugin.php' || url.search!=='?id=zqlj_sign')return changed
+  // The public Discuz guest page also renders a working-looking sign link.
+  // Only read a boolean from the page. Never store or report the user's ID.
+  const member=await page.evaluate(()=>{
+    if(typeof discuz_uid==='undefined')return null
+    return /^[1-9]\d*$/.test(String(discuz_uid))
+  })
+  if(member===false)return login
+  if(member!==true)return result('failed','未能确认飞牛社区的登录身份，未操作')
+  const date=(await page.title()).match(/^(20\d\d)年(\d{1,2})月(\d{1,2})日/)
+  if(date && [date[1],date[2].padStart(2,'0'),date[3].padStart(2,'0')].join('-')!==day)return stale
   const controls=page.locator('a.btna:visible,button.btna:visible,a[href*="id=zqlj_sign"][href*="sign="]:visible')
   const labels=(await controls.allInnerTexts()).map(clean)
   const matching=labels.map((text,i)=>({text,i})).filter(({text})=>/^(?:今日已打卡|今日已签到|已签到|点击打卡|立即签到|点击签到)$/.test(text))
@@ -94,7 +104,7 @@ async function inspect(page,kind,day) {
      await page.locator('a.top[href^="/signin"]:visible,a[href*="mod=logging"][href*="action=login"]:visible').count() ||
      await page.locator('form[action*="/signin"]:visible,#lsform:visible,#loginform:visible,input[type=password]:visible').count() ||
      await page.getByText(verifyText).filter({visible:true}).count())return login
-  return v2?v2ex(page,day,url):fnos(page,url)
+  return v2?v2ex(page,day,url):fnos(page,url,day)
 }
 
 async function observe(page,kind,day,verify=false) {
