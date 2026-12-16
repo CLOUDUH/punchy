@@ -23,7 +23,7 @@ const paths={
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const logo='<div class="logo"><img src="/icon.svg" alt="">Punchy</div>'
-const label={paused:'已暂停',expired:'已到期',done:'已完成',success:'打卡成功',already:'已打卡',pending:'待执行',scheduled:'等待中',running:'执行中',login:'需登录',failed:'失败',unknown:'需核对',ready:'可执行',configured:'仅检测到配置',open:'登录中',dry:'检查中'}
+const label={paused:'已暂停',expired:'已到期',done:'已完成',success:'打卡成功',already:'已打卡',pending:'待执行',scheduled:'等待中',running:'执行中',login:'需登录',failed:'失败',unknown:'需核对',ready:'可执行',configured:'仅检测到配置',open:'登录中',dry:'检查中',action:'待处理',idle:'无新增',handled:'已处理'}
 const badge=status=>`<span class="badge ${status}">${label[status]||'未知'}</span>`
 const action=(key,title,glyph='',cls='',extra='')=>`<button type="button" data-action="${key}" class="${cls}" ${extra}>${glyph?icon(glyph):''}${title}</button>`
 const mini=(key,title,glyph,extra='')=>action(key,'',glyph,'mini',`aria-label="${title}" title="${title}" ${extra}`)
@@ -35,16 +35,19 @@ const tabs={grid:'任务看板',log:'执行记录',settings:'系统设置'}
 const current=id=>state.tasks.find(t=>t.id===id)
 const services=['v2ex','aliyun','fnos','iqiyi']
 const service=t=>state.sites?.[t.kind]
+const rewardMode=t=>t&&service(t)?.mode
+const inspects=t=>rewardMode(t)==='inspect'
+const noLogin=t=>['offers','reminder'].includes(rewardMode(t))
 const refreshesToken=t=>t.kind==='aliyun'
 const retired=t=>t.kind==='iqiyi'
 const needsToken=t=>refreshesToken(t)&&!t.hasCredential
 const tokenWarning='执行时会刷新授权，旧令牌可能失效，影响原登录或 DCI。请先暂停旧任务并核对平台的使用限制。'
 const sessionWarning='网站可能限制登录设备数。登录后请确认办公电脑仍可正常访问，再启用任务。'
 const iqiyiWarning='爱奇艺会员签到已于 2025 年 4 月 1 日下线。仅保留入口检查，无需登录，不参与抽奖或领券。'
-const serviceMarks={'115':'115',v2ex:'V2',fnos:'fn',aliyun:'云',iqiyi:'iQ'}
+const serviceMarks={'115':'115',v2ex:'V2',fnos:'fn',aliyun:'云',iqiyi:'iQ',jd:'JD',taobao:'淘',aliyunDev:'</>',microsoft:'R',epic:'EPIC'}
 function siteMark(kind,name){
   const mark=serviceMarks[kind]
-  return `<span class="site ${mark?'site-'+kind:''}" aria-hidden="true">${mark|| (name?esc([...name][0]?.toUpperCase()):icon('world'))}</span>`
+  return `<span class="site ${mark?'site-'+kind:''}" aria-hidden="true">${mark?esc(mark):name?esc([...name][0]?.toUpperCase()):icon('world')}</span>`
 }
 // Apply the same upper bound as the scheduler, so late retries stay on the same day.
 function windows(times,jitter) {
@@ -55,7 +58,42 @@ function windows(times,jitter) {
   const limit=Math.min(jitter,1439-minutes(starts.at(-1)))
   return starts.map(time=>limit?`${time}–${format(minutes(time)+limit)}`:time)
 }
+function officialLink(raw,origin,title,extra=''){
+  let url
+  try{url=new URL(raw)}catch{return ''}
+  if(url.origin!==origin||url.protocol!=='https:'||url.username||url.password)return ''
+  return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer"><b>${esc(title)}</b>${extra?'<small>'+esc(extra)+'</small>':''}${icon('arrow')}</a>`
+}
+function rewardHint(t,recent){
+  const site=service(t)
+  const {status,day}=t.plan
+  const last=recent?.trigger==='check'?recent:t.last
+  const details=(last?.day===day&&last.message)||site.hint||site.description
+  let links=''
+  if(inspects(t)&&status==='action'){
+    const origin={jd:'https://interact.jd.com',microsoft:'https://rewards.bing.com'}[t.kind]
+    links=officialLink(site.url,origin,'本机打开官网')
+    if(links)links+='<small>请确认两处账号相同，返回后将用 Punchy 的账号复查一次。</small>'
+  }else if(t.kind==='taobao'){
+    links=officialLink(site.url,'https://huodong.taobao.com','去领淘金币')
+  }else if(site.mode==='reminder'){
+    const link=(url,title)=>officialLink(url,'https://developer.aliyun.com',title)
+    links=link(site.url,'去社区签到')+link(site.claimUrl,'去领积分')
+  }else if(site.mode==='offers'){
+    const origin='https://store.epicgames.com'
+    for(const offer of t.offers||[]){
+      const expiry=new Date(offer.end)
+      if(!(expiry>Date.now()))continue
+      const when=expiry.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+      links+=officialLink(offer.url,origin,offer.title,when+' 北京时间截止')
+    }
+    if(!links)links=officialLink(site.url,origin,'查看 Epic 限免')
+  }
+  return `<p class="${attention(status)?'warning':status==='action'?'hint todo':'hint'}">${esc(details)}</p>
+    ${links?'<div class="reward-links'+(inspects(t)?' review-link':'')+'">'+links+'</div>':''}`
+}
 function taskHint(t,r) {
+  if(rewardMode(t))return rewardHint(t,r)
   if(needsToken(t))return '<p class="warning">请在编辑中填入刷新令牌，保存后即可检查授权配置。</p>'
   if(t.dciChanged)return '<p class="warning">登录信息已变化，任务已自动暂停。请先核对账号。</p>'
   if(attention(t.plan.status))return '<p class="warning">'+esc(t.last.message)+(t.hasCredential&&t.enabled&&t.last.status==='login'?' 请先暂停任务再更新登录信息。':'')+'</p>'
@@ -101,23 +139,42 @@ function render() {
   if(tab==='log') return historyView(v)
   const today=state.tasks.filter(t=>t.plan.today)
   const done=today.filter(t=>t.plan.done).length, failed=today.filter(t=>attention(t.plan.status)).length
+  const todo=state.tasks.filter(t=>t.plan.status==='action').length
+  const pending=today.filter(t=>['pending','running'].includes(t.plan.status)).length
+  const filters={all:'全部',enabled:'已启用',...(todo||filter==='action'?{action:'待处理 '+todo}:{}),issue:'需关注',paused:'已暂停'}
   const date=new Date(state.now.day+'T00:00:00Z')
   v.innerHTML=`<section class="hero"><div class="stamp">${icon('calendar')}${date.getUTCFullYear()} 年 ${date.getUTCMonth()+1} 月 ${date.getUTCDate()} 日　星期${week[(date.getUTCDay()+6)%7]}</div>
     <div class="score"><strong>${done}</strong><span>/ ${today.length}</span>今日已完成</div>
-    <div class="legend"><span>待执行 <b>${today.length-done-failed}</b></span><span>需关注 <b>${failed}</b></span><span>已暂停 <b>${state.tasks.filter(t=>!t.enabled).length}</b></span></div></section>
+    <div class="legend"><span>待执行 <b>${pending}</b></span><span>需关注 <b>${failed}</b></span><span>已暂停 <b>${state.tasks.filter(t=>!t.enabled).length}</b></span>${todo?'<span>待处理 <b>'+todo+'</b></span>':''}</div></section>
     ${digestProgress()}
     ${state.notice?.ok===false?'<p class="warning">最近一次 Webhook 投递失败，请前往系统设置检查通知地址。</p>':''}
     ${state.bark.notice?.ok===false?'<p class="warning">最近一次 Bark 推送失败，请前往系统设置检查推送链接。</p>':''}
     <div class="heading"><h1>打卡任务 <small>${state.tasks.length}</small></h1><div class="search">${icon('search')}<input id="q" placeholder="搜索任务" aria-label="搜索任务" value="${esc(query)}"></div>
     ${action('new','新建任务','plus','primary')}</div>
-    <div class="filters">${Object.entries({all:'全部',enabled:'已启用',issue:'需关注',paused:'已暂停'}).map(([k,v])=>action('filter',v,'',k===filter?'chosen':'',`data-filter="${k}"`)).join('')}</div>
+    <div class="filters">${Object.entries(filters).map(([k,v])=>action('filter',v,'',k===filter?'chosen':'',`data-filter="${k}"`)).join('')}</div>
     <div id="rows"></div>`
   $('#q').oninput=e=>{query=e.target.value;rows()}
   rows()
 }
 function rows(){
-  const tasks=state.tasks.filter(t=>(t.name+' '+new URL(t.url).host).toLowerCase().includes(query.trim().toLowerCase()) && (filter==='all'||(filter==='issue'?attention(t.plan.status):filter==='paused'?!t.enabled:t.enabled)))
+  const tasks=state.tasks.filter(t=>(t.name+' '+new URL(t.url).host).toLowerCase().includes(query.trim().toLowerCase()) &&
+    ({all:true,issue:attention(t.plan.status),action:t.plan.status==='action',paused:!t.enabled,enabled:t.enabled})[filter])
   $('#rows').innerHTML=tasks.map(card).join('') || `<div class="empty panel">${icon('list')}<h3>${state.tasks.length?'没有符合条件的任务':'还没有打卡任务'}</h3>${state.tasks.length?action('reset','清除筛选'):action('new','新建任务','plus','primary')}</div>`
+}
+function taskButtons(t,session,disabled){
+  const p=t.plan,mode=rewardMode(t)
+  const lock=disabled||p.done||p.day<t.start||t.end&&p.day>t.end?'disabled':''
+  if(mode){
+    const login=session?'返回登录窗口':p.status==='action'?'打开处理':t.profileSaved&&p.status!=='login'?'打开网站':'登录并检查'
+    const open=inspects(t)?action('open',login,'browser','tint',session?'':disabled):''
+    const handled=noLogin(t)&&p.status==='action'?action('handled','标为已处理','check','tint',disabled):''
+    const check=mode==='reminder'?'生成提醒':mode==='offers'?'检查限免':'立即检查'
+    const hold=noLogin(t)?['action','handled','idle'].includes(t.last?.status)&&t.last.day===p.day:!t.enabled&&!t.profileSaved
+    return (hold?'':action('run',check,'inspect','',lock))+open+handled
+  }
+  const loginTitle=session?'返回登录窗口':t.hasCredential?'重新登录':'登录网站'
+  return (refreshesToken(t)?'':action('open',loginTitle,'browser','',session?'':t.hasCredential&&t.enabled?'disabled title="请先暂停任务再重新登录"':disabled))+
+    action('dry','检查状态','inspect','',disabled)+action('run','立即执行','play','tint',lock)
 }
 function card(t){
   const p=t.plan, active=state.busy?.id===t.id, session=active&&state.own
@@ -132,7 +189,6 @@ function card(t){
     <div class="line">${heading}${active?badge(status):'<span class="badge">已下线</span>'}</div>
     <p>${iqiyiWarning}</p><div class="actions">${tools}${action('dry','检查状态','inspect','',disabled)}</div>
   </article>`
-  const loginTitle=session?'返回登录窗口':t.hasCredential?'重新登录':'登录网站'
   return `<article class="panel task" data-id="${t.id}">
     <div class="line">${heading}
     ${badge(status)}<button type="button" class="switch" role="switch" aria-checked="${t.enabled}" aria-label="${t.enabled?'暂停':'启用'}任务" data-action="toggle" ${active||(!t.enabled&&needsToken(t))?'disabled':''}></button></div>
@@ -144,22 +200,20 @@ function card(t){
       <div><span>${icon('log')}最近记录</span><strong>${r?esc((r.day===p.day?'今天':r.day.slice(5))+' '+r.time+' · '+label[r.status]):'暂无记录'}</strong></div>
     </div>
     ${taskHint(t,r)}
-    <div class="actions">${tools}
-    ${refreshesToken(t)?'':action('open',loginTitle,'browser','',session?'':t.hasCredential&&t.enabled?'disabled title="请先暂停任务再重新登录"':disabled)}${action('dry','检查状态','inspect','',disabled)}
-    ${action('run','立即执行','play','tint',disabled||p.done||p.day<t.start||t.end&&p.day>t.end?'disabled':'')}</div>
+    <div class="actions">${tools}${taskButtons(t,session,disabled)}</div>
   </article>`
 }
 function historyView(v){
   const items=state.history.filter(r=>!historyId||historyId===r.id)
   v.innerHTML=`<div class="heading"><h1>执行记录</h1><select id="history" aria-label="筛选任务"><option value="">全部任务</option>${state.tasks.map(t=>`<option value="${t.id}" ${t.id===historyId?'selected':''}>${esc(t.name)}</option>`).join('')}</select></div>
-    <div class="panel logs">${items.slice(0,historyLimit).map(r=>`<div class="event"><div><b>${esc(r.name)}</b><p>${r.day} ${r.time} · ${esc(r.zone)}</p></div>${badge(r.status)}<span>${({dry:'状态检查',manual:'手动执行',auto:'自动执行'})[r.trigger]}</span><div>${esc(r.message)}</div></div>`).join('')||'<div class="empty">暂无执行记录</div>'}</div>
+    <div class="panel logs">${items.slice(0,historyLimit).map(r=>`<div class="event"><div><b>${esc(r.name)}</b><p>${r.day} ${r.time} · ${esc(r.zone)}</p></div>${badge(r.status)}<span>${({dry:'状态检查',manual:'手动执行',auto:'自动执行',handled:'手动标记',check:'登录后检查'})[r.trigger]}</span><div>${esc(r.message)}</div></div>`).join('')||'<div class="empty">暂无执行记录</div>'}</div>
     <p>保留最近 500 条记录。${items.length>historyLimit?action('more','加载更多'):''}</p>`
   $('#history').onchange=e=>{historyId=e.target.value;historyView(v)}
 }
 function options(obj,selected){
   return Object.entries(obj).map(([k,v])=>`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(v)}</option>`).join('')
 }
-const barkEvents={success:['打卡成功','含当天已打卡'],failed:['打卡失败','含需人工核对的结果'],login:['登录失效','网站要求重新登录或验证']}
+const barkEvents={success:['打卡成功','含当天已打卡'],failed:['打卡失败','含需人工核对的结果'],login:['登录失效','网站要求重新登录或验证'],action:['待处理','含待签到、领分和新增限免']}
 function settings(v) {
   v.innerHTML=`<div class="heading"><h1>系统设置</h1></div><section class="columns preferences">
     <form class="panel block" id="access"></form><form class="panel block" id="bark"></form>
@@ -295,9 +349,20 @@ function choose(){
     ['iqiyi','爱奇艺','签到已下线 · 仅检查'],
     ['custom','通用网页','自定义网页与打卡步骤']
   ]
-  const missing=services.filter(kind=>!state.tasks.some(t=>t.kind===kind))
-  show('新建任务',`<section class="choices">
-    ${choices.map(([kind,title,desc])=>`<button data-action="template" data-kind="${kind}">${siteMark(kind)}<span><b>${title}</b><small>${desc}</small></span>${icon('arrow')}</button>`).join('')}
+  const missingCount=kinds=>kinds.filter(kind=>!state.tasks.some(t=>t.kind===kind)).length
+  const missing=missingCount(services),kinds=Object.keys(state.sites).filter(k=>state.sites[k].mode)
+  const count=missingCount(kinds)
+  const choice=(kind,title,desc)=>`<button data-action="template" data-kind="${kind}">${siteMark(kind)}<span><b>${esc(title)}</b><small>${esc(desc)}</small></span>${icon('arrow')}</button>`
+  show('新建任务',`<div class="choice-head"><h3>福利与积分</h3><small>检查和提醒，领取由你确认</small></div>
+    <section class="choices rewards">
+      ${kinds.map(kind=>choice(kind,state.sites[kind].name,state.sites[kind].description)).join('')}
+      <button class="bundle" data-action="addRewards" ${count?'':'disabled'}>${icon(count?'plus':'check')}
+        <span><b>${count===5?'添加五项':count?'补齐 '+count+' 项':'已全部添加'}</b><small>${count?'淘宝、阿里云社区和 Epic 自动启用，另两项登录后检查':'已保留各项设置'}</small></span></button>
+    </section>
+    ${!state.bark.events.includes('action')?'<p class="push-tip">'+icon('bell')+'如需推送，请在系统设置的 Bark 汇总中勾选「待处理」。</p>':''}
+    <div class="choice-head"><h3>网页打卡</h3></div>
+    <section class="choices">
+    ${choices.map(([kind,title,desc])=>choice(kind,title,desc)).join('')}
     </section>
     <div class="add-sites">
       <div><b>已有 DailyCheckIn 配置？</b><p>直接导入登录信息，无需复制 Cookie。</p></div>
@@ -305,7 +370,7 @@ function choose(){
     </div>
     <div class="add-sites">
       <div><b>批量添加模板</b><p>补齐 V2EX、飞牛社区、阿里云盘和爱奇艺，默认暂停。</p></div>
-      ${action('addSites',missing.length?'批量添加（'+missing.length+'）':'已全部添加','plus','',missing.length?'':'disabled')}
+      ${action('addSites',missing?'批量添加（'+missing+'）':'已全部添加','plus','',missing?'':'disabled')}
     </div>`,'picker')
 }
 
@@ -384,7 +449,8 @@ function templatePanel(t){
     retired(t)?iqiyiWarning:refreshesToken(t)?'用刷新令牌签到，无需登录网页。检查状态只核对本地配置。':service(t).description
   const name=is115?'115 · 好运天天见':service(t).name
   return `<div class="template-info">${siteMark(t.kind)}<div><b>${esc(name)}</b><p>${esc(description)}</p></div></div>
-    ${retired(t)?'':refreshesToken(t)?`
+    ${retired(t)?'':rewardMode(t)?
+      `<p class="hint">${esc(service(t).hint)}${inspects(t)?' 确认登录并保存后，系统会检查页面，识别成功后自动启用。网站可能限制同时登录的设备。':' 无需在 Punchy 登录。'}</p>`:refreshesToken(t)?`
       <label>刷新令牌（Refresh Token）
         <input type="password" name="refreshToken" autocomplete="off" spellcheck="false" minlength="16" maxlength="4096"
           ${t.enabled?'disabled':''} placeholder="${t.hasCredential?'已保存，留空沿用原令牌':'请输入阿里云盘刷新令牌'}">
@@ -403,14 +469,15 @@ function schedule(t){
     <div id="times"></div>
     <div class="delay"><label>最大随机延迟（分钟）${input('jitter',t.jitter??30,'30','type="number" min="0" max="180" step="1" inputmode="numeric" required')}</label>
       <output id="windowPreview" aria-live="polite"></output></div>
-    <p>可设 0–180 分钟，0 为准点执行。每日随机顺延，当天重试同步顺延，最晚 23:59。成功后当天不再重试。</p>
+    <p>可设 0–180 分钟，0 为准点执行。每日随机顺延，当天重试同步顺延，最晚 23:59。${rewardMode(t)?'有明确检查结果后，当天不再重试。':'成功后当天不再重试。'}</p>
     <div class="pair"><label>开始日期${input('start',t.start,'','type="date"')}</label><label>截止日期（含当天）${input('end',t.end,'','type="date"')}</label></div>
-    <p>日期留空表示不限。${t.enabled?'当前任务已启用，更改后可能立即补跑。':'保存后请先检查状态，确认后再启用。'}</p>${compact?'</details>':''}`
+    <p>日期留空表示不限。${t.enabled?'当前任务已启用，更改后可能立即补跑。':!t.id&&noLogin(t)?'若已过执行时间，将补跑今天的任务。':inspects(t)?'登录并检查通过后可自动启用。':'保存后请先检查状态，确认后再启用。'}</p>${compact?'</details>':''}`
 }
 function editor(t){
   draft=structuredClone(t)
   const is115=t.kind==='115',custom=t.kind==='custom'
-  const launch=!t.id&&!custom&&!retired(t)&&!refreshesToken(t)
+  const launch=!t.id&&!custom&&!retired(t)&&!refreshesToken(t)&&!noLogin(t)
+  const activate=!t.id&&noLogin(t)
   show(t.id?'编辑任务':custom?'新建网页任务':'新建任务',`<form id="editor">
     <section class="body">
     ${custom?'':templatePanel(t)}
@@ -429,7 +496,7 @@ function editor(t){
       <label>报名按钮文字${input('button',t.steps[0].value,'免费报名','maxlength="50"')}</label>
       <p>默认识别“免费报名”“立即报名”等常见文字。若检查失败，可按网页上的完整文字修改。</p></details>`:''}
     </section>
-    <footer>${t.id?action('delete','删除任务','trash','danger'):''}<i></i>${action('close','取消')}<button class="primary">${launch?'保存并登录':'保存任务'}</button></footer>
+    <footer>${t.id?action('delete','删除任务','trash','danger'):''}<i></i>${action('close','取消')}<button class="primary">${activate?'保存并启用':launch?'保存并登录':'保存任务'}</button></footer>
   </form>`,'editor')
   const form=$('#editor')
   if(!retired(t)){
@@ -439,6 +506,7 @@ function editor(t){
   form.onsubmit=submit(async b=>{
     if(!retired(t))readDraft()
     const task={...draft,name:b.name}
+    if(activate)task.enabled=true
     if(!retired(t))Object.assign(task,{start:b.start,end:b.end,days:new FormData(form).getAll('day').map(Number),jitter:Number(b.jitter)})
     if(refreshesToken(t)&&b.refreshToken?.trim())Object.assign(task,{refreshToken:b.refreshToken.trim(),dciConsent:true})
     if(is115)task.steps[0].value=b.button.trim()||'免费报名'
@@ -449,7 +517,7 @@ function editor(t){
     filter='all';query=''
     await refresh()
     if(continueLogin&&!modal.open)await openScreen(current(id)||{...task,id})
-    else note('任务已保存')
+    else note(activate?'任务已启用':'任务已保存')
   })
 }
 const stepTypes={text:'点击文字',css:'点击 CSS',wait:'等待文字',delay:'等待毫秒'}
@@ -493,6 +561,38 @@ async function refresh(auto=false) {
   if(auto && $('.online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.busy,data.notice,data.bark,data.digest,data.settings,data.now,data.history[0]])===JSON.stringify([state.tasks,state.busy,state.notice,state.bark,state.digest,state.settings,state.now,state.history[0]]))return
   state=data;render()
 }
+async function checkReward(t,afterVisit){
+  note('正在'+(rewardMode(t)==='reminder'?'生成提醒':'检查')+'…')
+  const result=await api('run',{id:t.id,dry:false,afterVisit})
+  await refresh()
+  note(result.message)
+}
+// Only a foreground trip to an official site may trigger a single read-back.
+let visit
+document.addEventListener('click',e=>{
+  const link=e.target.closest('.review-link a')
+  if(!link||!e.isTrusted||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return
+  const t=current(link.closest('[data-id]').dataset.id)
+  if(inspects(t)&&t.enabled&&t.plan.status==='action')
+    visit={id:t.id,at:t.last.at,day:t.plan.day,expires:Date.now()+1200000}
+})
+function leave(){if(visit)visit.away=true}
+async function resume(){
+  if(!visit?.away||document.hidden)return
+  const {id,at,day,expires}=visit
+  visit=undefined
+  if(Date.now()>expires||modal.open||tab!=='grid')return
+  try{
+    const data=await api('state')
+    const t=data.tasks.find(t=>t.id===id)
+    if(modal.open||data.busy||!inspects(t)||!t.enabled||t.plan.day!==day||
+       t.plan.status!=='action'||t.last?.at!==at)return
+    await checkReward(t,at)
+  }catch(e){note(e.message)}
+}
+window.addEventListener('blur',leave)
+window.addEventListener('focus',resume)
+document.addEventListener('visibilitychange',()=>document.hidden?leave():resume())
 async function run(t,dry){
   const prompt=dry?(refreshesToken(t)?'仅检查本地令牌，不会刷新授权。':'正在检查页面，不会点击任务按钮。'):'正在执行并核对结果…'
   show(dry?'检查状态':'正在执行',`<div class="block"><h3>${esc(t.name)}</h3><p class="working" data-id="${t.id}">${prompt}</p></div>`)
@@ -502,7 +602,7 @@ async function run(t,dry){
   await refresh()
 }
 async function openScreen(t) {
-  if(retired(t)||refreshesToken(t))return
+  if(retired(t)||refreshesToken(t)||noLogin(t))return
   if(t.hasCredential && !state.own){
     if(t.enabled)throw Error('请先暂停任务再重新登录。')
     if(!confirm('已有登录信息。保存重新登录的结果将替换本任务的原会话，旧配置文件不会改变。确认继续登录？'))return
@@ -511,12 +611,13 @@ async function openScreen(t) {
   show('登录网站',`<div class="block"><p class="opening">正在打开 ${esc(new URL(service(t)?.loginUrl||t.url).host)} …</p></div>`)
   if(!(state.own && state.busy?.id===id))await api('open',{id})
   if(!modal.open || !$('.opening')){await api('close',{id});return}
-  show('登录网站 · '+t.name,`<div class="remote">
+  const review=inspects(t)
+  show((review?'打开网站':'登录网站')+' · '+t.name,`<div class="remote">
     <div class="tools">${mini('back','后退','back')}${mini('reload','刷新','reload')}<b id="origin"></b></div>
     <img id="screen" width="1200" height="800" alt="正在加载远程网页…" tabindex="0">
     <div class="tools"><input id="text" type="password" autocomplete="off" aria-label="向网页输入" placeholder="先点网页输入框，再在此输入文字">${action('type','输入')}${action('enter','回车')}${action('down','下滚')}${action('up','上滚')}</div>
-    <p>核对域名后扫码或点击登录。网站设备限制可能导致办公电脑下线，请在登录后核实。5 分钟无操作或打开满 20 分钟自动关闭。${t.hasCredential?'只有点“保存登录并关闭”才会替换原会话。关闭窗口或超时将保留原会话。':'关闭时自动保存。'}</p>
-    </div><footer><i></i>${action('saveLogin','保存登录并关闭','check','primary')}</footer>`,'viewer')
+    <p>核对域名后扫码或点击登录。网站设备限制可能导致办公电脑下线，请在登录后核实。5 分钟无操作或打开满 20 分钟自动关闭。${review?'请在此完成网站操作，保存后自动核对今日进度。'+(t.enabled?'':'识别成功后自动启用定时检查。'):t.hasCredential?'只有点“保存登录并关闭”才会替换原会话。关闭窗口或超时将保留原会话。':'关闭时自动保存。'}</p>
+    </div><footer><i></i>${action('saveLogin',review?'保存并检查':'保存登录并关闭','check','primary')}</footer>`,'viewer')
   const img=$('#screen')
   let url,queue=Promise.resolve()
   const session=remote={id,linked:t.hasCredential,drain:()=>queue,dispose:()=>{if(url)URL.revokeObjectURL(url)},send:act=>{
@@ -558,13 +659,15 @@ async function closeModal(replace=false){
   if(saving)return
   if(!remote){modal.close();modal.replaceChildren();return}
   const {id,linked,dispose,drain}=remote
+  const review=inspects(current(id))
   saving=true;remote=null;dispose()
-  modal.innerHTML='<div class="block">正在关闭登录窗口…</div>'
+  modal.innerHTML='<div class="block">'+(review&&replace?'正在保存并检查进度…':'正在关闭登录窗口…')+'</div>'
   try{
     await drain()
-    await api('close',replace?{id,replace:true}:{id})
+    const {result,enabled}=await api('close',replace?{id,replace:true}:{id})
     await refresh()
-    note(linked&&!replace?'已保留原会话':'登录状态已保存')
+    if(result)note((enabled?'定时检查已启用':'任务保持暂停')+' · '+result.message)
+    else note(review&&!replace?'已关闭网站':linked&&!replace?'已保留原会话':'登录状态已保存')
   }finally{
     saving=false
     modal.close()
@@ -584,6 +687,18 @@ document.addEventListener('click',async e=>{
       case 'nav':tab=btn.dataset.tab;historyId='';await refresh();break
       case 'new':choose();break
       case 'import':importPanel();break
+      case 'addRewards':{
+        const {added}=await api('add-rewards')
+        modal.close();filter='all';query='';await refresh()
+        note(added?'已添加 '+added+' 个福利任务，请按卡片提示登录':'福利任务已全部添加')
+        break
+      }
+      case 'handled':{
+        await api('handled',{id,at:t.last.at})
+        await refresh()
+        note('已标为处理完毕，领取结果以官网为准')
+        break
+      }
       case 'addSites':{
         const {added}=await api('add-sites')
         modal.close();filter='all';query='';await refresh()
@@ -594,7 +709,7 @@ document.addEventListener('click',async e=>{
         const kind=btn.dataset.kind
         const item={...state.template,id:undefined}
         if(kind==='custom')Object.assign(item,{kind,name:'',url:'',login:'',success:'',end:'',steps:[{type:'text',value:'签到'}],times:['08:30']})
-        if(services.includes(kind)){
+        if(Object.hasOwn(state.sites,kind)){
           const {name,url}=state.sites[kind]
           Object.assign(item,{kind,name,url,login:'',success:'',end:'',steps:[],times:['08:30'],enabled:false})
         }
@@ -611,7 +726,8 @@ document.addEventListener('click',async e=>{
       }break
       case 'toggle':
         if(!t.enabled && t.end && t.end<t.plan.day)throw Error('截止日期已过，请编辑任务')
-        if(!t.enabled&&!confirm('启用「'+t.name+'」？若今天的执行时间已过，将立即补跑一次。请确认目标网站允许自动操作。'+
+        if(!t.enabled&&inspects(t)&&!t.profileSaved){await openScreen(t);break}
+        if(!t.enabled&&!rewardMode(t)&&!confirm('启用「'+t.name+'」？若今天的执行时间已过，将立即补跑一次。请确认目标网站允许自动操作。'+
           (refreshesToken(t)?'\n'+tokenWarning+'确认接受此风险并启用？':service(t)?'\n请暂停同站的旧任务，确认办公电脑仍可正常访问。':'')))break
         await api('toggle',{id,enabled:!t.enabled,dciConsent:!t.enabled&&refreshesToken(t)});await refresh();break
       case 'addStep':case 'removeStep':case 'moveUp':case 'moveDown':{
@@ -630,6 +746,7 @@ document.addEventListener('click',async e=>{
       case 'close':await closeModal();break
       case 'saveLogin':await closeModal(true);break
       case 'run':
+        if(rewardMode(t)){await checkReward(t);break}
         if(confirm((t.last?.status==='unknown' && t.last.day===t.plan.day?'上次结果不明，请先确认未打卡。':'')+'立即执行「'+t.name+'」？将实际提交，忽略暂停、星期和随机延迟设置。'+
           (refreshesToken(t)?'\n'+tokenWarning+'确认接受此风险并执行？':'')))await run(t,false)
         break

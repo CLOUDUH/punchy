@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os'
 import {readDci,runAliDci,readCredential} from '../dci.mjs'
 import {createApp} from '../server.mjs'
 import {Engine} from '../engine.mjs'
-import {sites} from '../sites.mjs'
+import {sites,dciSites} from '../sites.mjs'
 
 const seed='fixture-only-renewable-input'
 const proxy='http://10.42.43.44:3128'
@@ -32,7 +32,7 @@ function fixture(t){
 test('only the first usable DCI row is read, with restricted hosts and optional local proxy', t=>{
   const {file,dir,write}=fixture(t)
   const d=readDci(file)
-  assert.deepEqual(Object.keys(d).sort(),Object.keys(sites).sort())
+  assert.deepEqual(Object.keys(d).sort(),Object.keys(dciSites).sort())
   assert.equal(d.aliyun,seed)
   assert.deepEqual(d.v2ex.proxy,{host:'10.42.43.44',port:3128})
   assert.equal(d.iqiyi.cookies[0].domain,'www.iqiyi.com')

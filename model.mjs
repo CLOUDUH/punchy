@@ -111,7 +111,9 @@ export function plan(t,settings,now = new Date()) {
   const actualTimes=dailyTimes(t,day)
   const r=t.last?.day === day ? t.last : null
   const done=['success','already'].includes(r?.status)
-  const held=['unknown','running'].includes(r?.status)
+  // A reminder or a quiet catalogue check ends this day's work, but never
+  // establishes that an account received a reward.
+  const held=['unknown','running','action','idle','handled'].includes(r?.status)
   const today=scheduled(t,day)
   const status=!t.enabled?'paused':t.end && day>t.end?'expired':done?'done':r?.status || (today?'pending':'scheduled')
   let due='',next=''

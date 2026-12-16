@@ -19,15 +19,16 @@ export function classifyBark(status) {
   if (status==='success' || status==='already') return 'success'
   if (status==='failed' || status==='unknown') return 'failed'
   if (status==='login') return 'login'
+  if (status==='action') return 'action'
   return null
 }
 
-export async function sendBark(raw,{title,body}) {
+export async function sendBark(raw,{title,body,url:target}) {
   try {
     const url = new URL(normalizeBark(raw))
     // Bark V2 accepts the key in the JSON body, keeping it out of the URL.
     return await postJSON(url.origin+'/push',{
-      device_key:url.pathname.slice(1),title,body,group:'Punchy'
+      device_key:url.pathname.slice(1),title,body,group:'Punchy',...(target?{url:target}:{})
     },result=>result?.code===200)
   } catch { return false }
 }
