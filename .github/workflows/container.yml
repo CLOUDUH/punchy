@@ -1,0 +1,94 @@
+name: Test and publish punchy
+
+"on":
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: punchy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Run Node and browser tests
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          export CHROME_PATH="$(command -v google-chrome)"
+          test -x "$CHROME_PATH"
+          node --test tests/*.test.mjs
+      - name: Validate stacks and build the local image
+        run: |
+          docker compose -f compose.yaml config --quiet
+          docker compose -f compose.local.yaml build
+      - name: Test Portainer stack, storage, health and Chromium
+        env:
+          COMPOSE_FILE: compose.portainer.yaml
+        run: |
+          docker compose up -d --wait --wait-timeout 90 || { docker compose logs; exit 1; }
+          docker compose exec -T punchy node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { access, constants } from 'node:fs/promises';
+          import { chromium } from 'playwright-core';
+          assert.notEqual(process.getuid(), 0);
+          await access('/data', constants.W_OK);
+          assert.equal((await fetch('http://127.0.0.1:8080/health')).ok, true);
+          const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+          try {
+            const page = await browser.newPage();
+            await page.setContent('<title>今日已打卡</title>');
+            assert.equal(await page.title(), '今日已打卡');
+          } finally {
+            await browser.close();
+          }
+          JS
+
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and publish for Intel and ARM hosts
+        shell: bash
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=(-t "$image:sha-${GITHUB_SHA:0:12}")
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            tags+=(-t "$image:latest")
+          elif [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[A-Za-z0-9._-]{1,127}$ ]]; then
+            tags+=(-t "$image:$GITHUB_REF_NAME")
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${tags[@]}" .

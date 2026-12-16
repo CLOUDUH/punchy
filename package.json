@@ -1,0 +1,17 @@
+{
+  "name": "punchy",
+  "version": "0.1.0",
+  "description": "Self-hosted browser check-in scheduler",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "playwright-core": "1.62.1"
+  }
+}

@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!server.mjs
+!engine.mjs
+!model.mjs
+!public/
+!public/app.js
+!public/style.css
+!public/icon.svg
+!public/hills.svg
+!public/index.html

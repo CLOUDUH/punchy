@@ -1,0 +1,20 @@
+services:
+  punchy:
+    image: punchy:local
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    ports:
+      - "9185:8080"
+    volumes:
+      - punchy-data:/data
+    shm_size: "512m"
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  punchy-data:
+    name: punchy-data

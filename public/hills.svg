@@ -1,0 +1,24 @@
+<svg viewBox="0 0 780 250" preserveAspectRatio="xMaxYMax meet" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient id="hill" x1="0" y1="0" x2=".2" y2="1"><stop stop-color="#6dc8a6"/><stop offset="1" stop-color="#42ac90"/></linearGradient>
+<linearGradient id="peak" x1="0" y1="0" x2=".4" y2="1"><stop stop-color="#309c81"/><stop offset="1" stop-color="#0a705e"/></linearGradient>
+<g id="pine"><path d="M0 0l-8 23h4l-9 17h5l-10 18h36L8 40h5L4 23h4z"/><path d="M0 10v54" stroke="#055c50" stroke-width="2"/></g>
+<g id="cloud" fill="#fff" opacity=".88"><path d="M0 23a18 18 0 0 1 20-12 21 21 0 0 1 39 4A16 16 0 0 1 79 23Z"/></g>
+</defs>
+<circle cx="438" cy="98" r="67" fill="#f8d582"/>
+<circle cx="438" cy="98" r="79" fill="none" stroke="#ffefbe" stroke-width="2"/>
+<use href="#cloud" transform="translate(273 36) scale(.85)"/><use href="#cloud" transform="translate(458 66) scale(.65)"/><use href="#cloud" transform="translate(666 42)"/>
+<path d="M298 202L415 77q6-6 12 0l69 69 55-36 86 44 143-67v163H150z" fill="#a0d9cc"/>
+<path d="M383 111l32-34q6-6 12 0l33 33-22-8-7 9-13-14-13 12-5-5z" fill="#fffefa"/>
+<path d="M98 250Q197 127 285 124T488 180Q582 142 644 110T780 94V250Z" fill="#91d8b6"/>
+<path d="M0 250Q176 245 264 181T445 166Q567 214 780 195V250Z" fill="url(#hill)"/>
+<path d="M120 250Q351 254 493 140Q550 96 592 96Q646 92 730 161L780 190V250Z" fill="url(#peak)"/>
+<path d="M364 250Q370 224 472 207T499 175Q483 163 546 142T584 97" fill="none" stroke="#d0edbb" stroke-width="3.6" stroke-dasharray="7 10" stroke-linecap="round"/>
+<path d="M584 96V24" stroke="#1b5047" stroke-width="4" stroke-linecap="round"/>
+<path d="M586 28q16-7 31 0t32 0l-9 17 10 15q-17 6-34 0t-30 0" fill="#ff8057"/>
+<path d="M597 42l6 6 13-13" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<g fill="#177864"><use href="#pine" transform="translate(255 153) scale(.7)"/><use href="#pine" transform="translate(235 176) scale(.55)"/><use href="#pine" transform="translate(305 156) scale(.4)"/></g>
+<path d="M545 250Q661 183 780 176V250Z" fill="#0a6357"/>
+<g fill="#095b50"><use href="#pine" transform="translate(702 118) scale(1.3)"/><use href="#pine" transform="translate(671 154) scale(.9)"/><use href="#pine" transform="translate(746 94) scale(1.6)"/></g>
+<path d="M339 86q7-2 12 5 4-9 13-9M311 101q7-2 10 4 5-8 11-8M513 31q7-2 11 4 6-7 12-7" stroke="#418c7f" fill="none" stroke-width="2.5" stroke-linecap="round"/>
+</svg>
