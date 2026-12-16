@@ -26,13 +26,6 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Match the container's Chinese fonts for screenshot tests
-        run: |
-          if ! fc-list : family | grep -F 'Noto Sans CJK SC' >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          fi
-          fc-list : family | grep -F 'Noto Sans CJK SC' >/dev/null
       - name: Run Node and browser tests
         shell: bash
         run: |
@@ -40,7 +33,12 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           export CHROME_PATH="$(command -v google-chrome)"
           test -x "$CHROME_PATH"
-          if ! node --test --test-concurrency=3 --test-reporter=tap tests/*.test.mjs | tee "$RUNNER_TEMP/punchy.tap"; then
+          # The screenshot suite runs in the image with its bundled Chinese fonts below.
+          tests=()
+          for file in tests/*.test.mjs; do
+            if [[ "$file" != tests/simulation.test.mjs ]]; then tests+=("$file"); fi
+          done
+          if ! node --test --test-concurrency=3 --test-reporter=tap "${tests[@]}" | tee "$RUNNER_TEMP/punchy.tap"; then
             # Surface failing case names in the check summary, without publishing raw traces.
             sed -n 's/^not ok /::error::Test failed /p' "$RUNNER_TEMP/punchy.tap"
             exit 1
@@ -50,6 +48,12 @@ jobs:
         run: |
           docker compose -f compose.yaml config --quiet
           docker compose -f compose.local.yaml build
+      - name: Run isolated screenshot tests with the image's Chromium and CJK fonts
+        run: |
+          docker run --rm --init --network none --shm-size=512m \
+            --mount "type=bind,src=$PWD/simulation.mjs,dst=/app/simulation.mjs,readonly" \
+            --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+            punchy:local node --test tests/simulation.test.mjs
       - name: Test Portainer stack, storage, health and Chromium
         env:
           COMPOSE_FILE: compose.portainer.yaml
