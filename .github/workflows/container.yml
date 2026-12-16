@@ -75,16 +75,13 @@ jobs:
           const state=await api('state');
           assert.equal(state.tasks.filter(t=>t.hasCredential && !t.enabled).length,2);
           assert.equal(JSON.stringify(state).includes('fixture-only-value'),false);
-          const simulation = await api('simulate');
-          assert.equal(simulation.offline, true);
-          assert.equal(simulation.requests, 0);
-          assert.equal(simulation.total, 30);
-          assert.equal(simulation.passed, simulation.total);
-          for (const url of ['/demo','/demo.css','/demo.js']) assert.ok((await fetch(base+url)).ok);
-          const demo = await api('demo',{kind:'all',caseId:'normal'});
-          assert.equal(demo.passed,5);
-          assert.equal(demo.requests,0);
-          assert.equal(demo.results.flatMap(row=>row.frames).length,12);
+          assert.equal(Object.keys(state.onlineSites).length,5);
+          assert.deepEqual(state.pinned,[]);
+          const qr=await fetch(base+'/qr/jd/0.svg');
+          assert.equal(qr.status,200);
+          assert.match(await qr.text(),/<svg /);
+          assert.deepEqual((await api('pin',{kind:'jd',pinned:true})).pinned,['jd']);
+          assert.deepEqual((await api('pin',{kind:'jd',pinned:false})).pinned,[]);
           assert.deepEqual((await api('state')).history,state.history);
           const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
           try {

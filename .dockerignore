@@ -7,7 +7,8 @@
 !bark.mjs
 !digest.mjs
 !engine.mjs
-!simulation.mjs
+!online.mjs
+!epic-offers.mjs
 !sites.mjs
 !aliyun.mjs
 !community.mjs
@@ -22,6 +23,3 @@ public/*
 !public/icon.svg
 !public/hills.svg
 !public/index.html
-!public/demo.html
-!public/demo.js
-!public/demo.css

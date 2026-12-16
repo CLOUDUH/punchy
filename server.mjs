@@ -9,13 +9,12 @@ import {fileURLToPath} from 'node:url'
 import {sites} from './sites.mjs'
 import {readDci,parseDci,readCredential,writeCredential,clearCredential,runAliDci} from './dci.mjs'
 import {Engine,postJSON} from './engine.mjs'
-import {runSimulation,demoTemplates,runDemo} from './simulation.mjs'
+import {onlineSites,officialCode} from './online.mjs'
+import {getEpicOffers} from './epic-offers.mjs'
 import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone,defaultJitter} from './model.mjs'
 
 const token=()=>randomBytes(24).toString('hex')
-const demoChoices=demoTemplates.map(({kind,name})=>({kind,name}))
-const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml',
-  '/demo':'text/html','/demo.js':'text/javascript','/demo.css':'text/css'}
+const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
 
 // The five retired templates never claimed rewards. Remove their tasks before
 // recovery or scheduling so an old task cannot fall through to generic clicks.
@@ -37,7 +36,7 @@ function retireRewardTasks(data) {
   data.history=data.history.filter(row=>!ids.has(row.id))
 }
 
-export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON,simulate=runSimulation,demo=runDemo}={}) {
+export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON,epicOffers=getEpicOffers}={}) {
   // Do not re-read an entire mounted configuration on every dashboard poll.
   const dci=readDci(dciPath)
   mkdirSync(dir,{recursive:true,mode:0o700})
@@ -51,6 +50,9 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   data.reports ??= {pending:[],processed:[]}
   data.dciBindings ??= {}
   retireRewardTasks(data)
+  // Store public shortcuts separately. They have no credentials, slots or run history.
+  const pinned=Array.isArray(data.pinned)?data.pinned:[]
+  data.pinned=[...new Set(pinned.filter(k=>typeof k==='string'&&Object.hasOwn(onlineSites,k)))]
   const linked=t=>t.source==='dci'||t.source==='stored'
   const credential=t=>t.source==='stored'?readCredential(dir,t.id,t.kind):
     t.source==='dci'?dci[t.kind]:undefined
@@ -284,34 +286,38 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       const path=req.url
       if(req.method==='GET' && path==='/health') return send({ok:true})
       if(req.method==='GET' && Object.hasOwn(staticTypes,path)) {
-        const file=path==='/demo'?'/demo.html':path==='/'?'/index.html':path
+        const file=path==='/'?'/index.html':path
         return send(readFileSync(new URL('./public'+file,import.meta.url)),200,staticTypes[path]+'; charset=utf-8')
       }
+      if(req.method==='GET'&&path.startsWith('/qr/')){
+        const svg=officialCode(path)
+        ensure(svg,'入口不存在',404)
+        return send(svg,200,'image/svg+xml; charset=utf-8')
+      }
+      if(req.method==='GET'&&path.startsWith('/demo'))throw new Problem('页面不存在',404)
       ensure(req.headers['x-punchy']==='1' && req.method==='POST' && req.headers['content-type']==='application/json','无效请求',403)
-      const limit=path==='/api/import'?256*1024:path.startsWith('/api/demo')?1024:65536
+      const limit=path==='/api/import'?256*1024:['/api/pin','/api/epic-offers'].includes(path)?1024:65536
       let size=0,buf=[]
       for await(const b of req){size+=b.length;ensure(size<=limit,'请求太大',413);buf.push(b)}
       let body
       try {body=JSON.parse(Buffer.concat(buf).toString())} catch {}
       ensure(body && typeof body==='object','无效请求')
       ensure(allowed(req),'访问范围已更改',403)
-      if(path==='/api/demo-templates'){
-        ensure(!Array.isArray(body)&&!Object.keys(body).length,'演示模板不接受参数')
-        return send({templates:demoTemplates})
+      if(path==='/api/pin'){
+        const {kind,pinned}=body
+        ensure(!Array.isArray(body)&&Object.keys(body).length===2&&typeof kind==='string'&&
+          Object.hasOwn(onlineSites,kind)&&typeof pinned==='boolean','请检查站点和固定状态')
+        if(data.pinned.includes(kind)!==pinned){
+          const previous=data.pinned
+          data.pinned=pinned?[...previous,kind]:previous.filter(k=>k!==kind)
+          try {save()} catch(err){data.pinned=previous;throw err}
+        }
+        return send({pinned:data.pinned})
       }
-      if(path==='/api/simulate'||path==='/api/demo'){
-        const presentation=path==='/api/demo'
-        const {kind,caseId}=body
-        if(presentation){
-          const valid=kind==='all'?caseId==='normal':
-            demoTemplates.some(t=>t.kind===kind&&t.scenarios.some(c=>c.caseId===caseId))
-          ensure(!Array.isArray(body)&&Object.keys(body).length===2&&valid,'请使用内置演示模板和场景')
-        }else ensure(!Array.isArray(body)&&!Object.keys(body).length,'离线测试不接受外部参数')
-        ensure(!busy && !stopping,'浏览器正在使用，请稍后再试',409)
-        busy={mode:'simulate'}
-        try { return send(presentation?await demo(kind,caseId):await simulate()) }
-        catch { throw new Problem('离线测试未完成，请检查 Chromium 和容器资源',503) }
-        finally { busy=null }
+      if(path==='/api/epic-offers'){
+        ensure(!Array.isArray(body)&&!Object.keys(body).length,'只支持查询 Epic 公开目录')
+        try {return send(await epicOffers())}
+        catch {throw new Problem('暂时无法读取 Epic 中国区限免目录，请到商城核对。',503)}
       }
       // The cookie only isolates an open interactive website window between devices.
       const sid=req.headers.cookie?.match(/(?:^|;\s*)punchy_view=([0-9a-f]{48})(?:;|$)/)?.[1]
@@ -320,7 +326,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         const {hook,...settings}=data.settings
         const {url,events,notice}=data.bark
         const {rows,...digest}=report(data)
-        return send({sites,demoChoices,digest,access:allowed.describe(req),bark:{hasUrl:!!url,events,notice},settings:{...settings,hasHook:!!hook},notice:data.notice,
+        return send({sites,onlineSites,pinned:data.pinned,digest,access:allowed.describe(req),bark:{hasUrl:!!url,events,notice},settings:{...settings,hasHook:!!hook},notice:data.notice,
           tasks:data.tasks.map(publicTask),history:data.history,
           now:local(settings.zone),busy,own,template:preset()})
       }

@@ -19,7 +19,9 @@ const paths={
   lan:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
   bell:'M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3zM10 21h4',
   upload:'M4 15v5h16v-5M12 16V4m-5 5 5-5 5 5',
-  download:'M4 15v5h16v-5M12 4v12m-5-5 5 5 5-5',
+  external:'M13 5h6v6m0-6-9 9M9 5H5v14h14v-4',
+  qr:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h4v4m-7 0h2m5-7h.1',
+  pin:'M9 3h6m-5 0v6l-4 5v1h12v-1l-4-5V3m-2 12v6',
   list:'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11'
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
@@ -42,10 +44,10 @@ const needsToken=t=>refreshesToken(t)&&!t.hasCredential
 const tokenWarning='执行时会刷新授权，旧令牌可能失效，影响原登录或 DCI。请先暂停旧任务并核对平台的使用限制。'
 const sessionWarning='网站可能限制登录设备数。登录后请确认办公电脑仍可正常访问，再启用任务。'
 const iqiyiWarning='爱奇艺会员签到已于 2025 年 4 月 1 日下线。仅保留入口检查，无需登录，不参与抽奖或领券。'
-const serviceMarks={'115':'115',v2ex:'V2',fnos:'fn',aliyun:'云',iqiyi:'iQ'}
+const serviceMarks={'115':'115',v2ex:'V2',fnos:'fn',aliyun:'云',iqiyi:'iQ',jd:'京',taobao:'淘',aliyunDev:'</>',microsoft:'R',epic:'E'}
 function siteMark(kind,name){
   const mark=serviceMarks[kind]
-  return `<span class="site ${mark?'site-'+kind:''}" aria-hidden="true">${mark|| (name?esc([...name][0]?.toUpperCase()):icon('world'))}</span>`
+  return `<span class="site ${mark?'site-'+kind:''}" aria-hidden="true">${mark?esc(mark):(name?esc([...name][0]?.toUpperCase()):icon('world'))}</span>`
 }
 // Apply the same upper bound as the scheduler, so late retries stay on the same day.
 function windows(times,jitter) {
@@ -109,7 +111,7 @@ function render() {
     ${digestProgress()}
     ${state.notice?.ok===false?'<p class="warning">最近一次 Webhook 投递失败，请前往系统设置检查通知地址。</p>':''}
     ${state.bark.notice?.ok===false?'<p class="warning">最近一次 Bark 推送失败，请前往系统设置检查推送链接。</p>':''}
-    <div class="heading"><h1>打卡任务 <small>${state.tasks.length}</small></h1><div class="search">${icon('search')}<input id="q" placeholder="搜索任务" aria-label="搜索任务" value="${esc(query)}"></div>
+    <div class="heading"><h1>打卡任务 <small>${state.tasks.length+state.pinned.length}</small></h1><div class="search">${icon('search')}<input id="q" placeholder="搜索任务" aria-label="搜索任务" value="${esc(query)}"></div>
     ${action('new','新建任务','plus','primary')}</div>
     <div class="filters">${Object.entries({all:'全部',enabled:'已启用',issue:'需关注',paused:'已暂停'}).map(([k,v])=>action('filter',v,'',k===filter?'chosen':'',`data-filter="${k}"`)).join('')}</div>
     <div id="rows"></div>`
@@ -118,7 +120,12 @@ function render() {
 }
 function rows(){
   const tasks=state.tasks.filter(t=>(t.name+' '+new URL(t.url).host).toLowerCase().includes(query.trim().toLowerCase()) && (filter==='all'||(filter==='issue'?attention(t.plan.status):filter==='paused'?!t.enabled:t.enabled)))
-  $('#rows').innerHTML=tasks.map(card).join('') || `<div class="empty panel">${icon('list')}<h3>${state.tasks.length?'没有符合条件的任务':'还没有打卡任务'}</h3>${state.tasks.length?action('reset','清除筛选'):action('new','新建任务','plus','primary')}</div>`
+  const pinned=state.pinned.filter(k=>{
+    const s=state.onlineSites[k]
+    return filter==='all'&&(s.name+' '+s.description+' '+new URL(s.links[0].url).host).toLowerCase().includes(query.trim().toLowerCase())
+  })
+  const any=state.tasks.length||state.pinned.length
+  $('#rows').innerHTML=pinned.map(onlineCard).join('')+tasks.map(card).join('') || `<div class="empty panel">${icon('list')}<h3>${any?'没有符合条件的任务':'还没有打卡任务'}</h3>${any?action('reset','清除筛选'):action('new','新建任务','plus','primary')}</div>`
 }
 function card(t){
   const p=t.plan, active=state.busy?.id===t.id, session=active&&state.own
@@ -165,70 +172,10 @@ function settings(v) {
   v.innerHTML=`<div class="heading"><h1>系统设置</h1></div><section class="columns preferences">
     <form class="panel block" id="access"></form><form class="panel block" id="bark"></form>
     <form class="panel block" id="preferences"></form>
-    <section class="panel block lab">
-      <div><div class="setting-title">${icon('browser')}<h2>离线测试</h2></div>
-        <p>在本地样例页测试京东、淘宝淘金币、阿里云开发者社区、Microsoft Rewards 和 Epic 的点击流程。<br>不访问真实平台，不使用登录信息，也不会领取奖励。</p></div>
-      ${action('simulate','模拟点击测试','play','tint')}
-    </section></section>`
+    </section>`
   accessPanel($('#access'))
   barkPanel($('#bark'))
   generalPanel($('#preferences'))
-}
-function simulationGroup(rows){
-  const passed=rows.filter(r=>r.pass).length
-  const outcomes={success:'模拟完成',already:'已完成，跳过',login:'需登录或验证',unknown:'未确认',failed:'已停止'}
-  return `<details ${passed===rows.length?'':'open'}>
-    <summary><span class="badge ${passed===rows.length?'done':'failed'}">${passed}/${rows.length} 项通过</span>${esc(rows[0].name)}</summary>
-    ${rows.map(r=>`<div class="trace">
-      <strong>${esc(r.scenario)}</strong> <small>${esc(r.caseId)}</small>
-      <p>${esc(r.before)} → <b>${r.clicks.length?'点击「'+r.clicks.map(esc).join('」→「')+'」':'未点击'}</b> → ${esc(r.after)}</p>
-      <small>${r.pass?'通过':'未通过'} · ${esc(outcomes[r.outcome]||r.outcome)}${!r.pass&&r.expected?' · 预期'+esc(outcomes[r.expected]||r.expected):''}</small>
-    </div>`).join('')}
-  </details>`
-}
-function downloadSimulation(report){
-  const fields=['version','simulated','startedAt','finishedAt','browser','offline','requests','passed','total','results',
-    'kind','name','scenario','caseId','outcome','expected','clicks','before','after','pass']
-  const link=document.createElement('a')
-  link.download='punchy-simulation.json'
-  link.href=URL.createObjectURL(new Blob([JSON.stringify(report,fields,2)],{type:'application/json'}))
-  link.click()
-  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
-}
-async function simulate(){
-  show('模拟点击测试','<section class="block" role="status">正在使用独立浏览器测试本地样例页…</section>','simulation')
-  const panel=$('.simulation [role=status]')
-  try{
-    const report=await api('simulate')
-    if(!panel.isConnected||!modal.open)return
-    const {results,passed,total,requests}=report
-    const groups=new Map(state.demoChoices.map(({kind})=>[kind,[]]))
-    const cases=['normal','repeat','login','verify','rollover','guard']
-    const invalid=Error('测试报告不完整，请重新测试。')
-    if(report.version!==1||report.simulated!==true||!Array.isArray(results)||total!==results.length||
-      total!==groups.size*cases.length||!Number.isSafeInteger(requests)||requests<0)throw invalid
-    for(const row of results){
-      const rows=groups.get(row?.kind)
-      if(!rows||!cases.includes(row.caseId)||rows.some(item=>item.caseId===row.caseId)||
-        typeof row.pass!=='boolean'||!Array.isArray(row.clicks)||!row.expected||
-        (row.pass&&row.outcome!==row.expected))throw invalid
-      rows.push(row)
-    }
-    const sites=[...groups.values()]
-    if(passed!==results.filter(r=>r.pass).length)throw invalid
-    const isolated=report.offline===true&&requests===0
-    const ok=isolated&&passed===total
-    panel.innerHTML=`<h3 class="${ok?'':'failed'}">${ok?'测试通过':'测试未通过'} · ${passed}/${total} 项检查通过</h3>
-      <p>浏览器版本 ${esc(report.browser)} · 外部请求 ${requests} 次${isolated?'':' · 离线隔离检查未通过'}</p>
-      <p>展开站点查看点击记录。结果仅反映本地样例表现，无法证明线上可用或已获平台授权。</p>
-      ${sites.map(simulationGroup).join('')}`
-    modal.insertAdjacentHTML('beforeend',`<footer><small>关闭前可导出本次结果</small><i></i><button class="primary" type="button">${icon('download')}导出 JSON</button></footer>`)
-    $('.simulation footer button').onclick=()=>downloadSimulation(report)
-  }catch(e){
-    if(!panel.isConnected||!modal.open)return
-    panel.textContent='测试未完成，请稍后重试。'
-    error(e)
-  }
 }
 // Reload just the saved panel so editing a second form never discards unsaved input.
 async function savePanel(form,path,body,renderPanel,message) {
@@ -342,9 +289,9 @@ function submit(callback) {
     catch(err){error(err)}finally{if(btn)btn.disabled=false}
   }
 }
-function show(title,html,cls='') {
+function show(title,html,cls='',tools='') {
   modal.className=cls
-  modal.innerHTML=`<div class="modalhead"><h2>${esc(title)}</h2>${mini('close','关闭','x')}</div><div class="error" hidden></div>${html}`
+  modal.innerHTML=`<div class="modalhead"><h2>${esc(title)}</h2>${tools}${mini('close','关闭','x')}</div><div class="error" hidden></div>${html}`
   if(!modal.open)modal.showModal()
   modal.scrollTop=0
 }
@@ -355,25 +302,78 @@ function choose(){
     ['fnos','飞牛社区','登录社区每日打卡'],
     ['aliyun','阿里云盘','填入刷新令牌'],
     ['iqiyi','爱奇艺','签到已下线 · 仅检查'],
+    ...Object.entries(state.onlineSites).map(([kind,site])=>[kind,site.name,site.description]),
     ['custom','通用网页','自定义网页与打卡步骤']
   ]
   const missing=services.filter(kind=>!state.tasks.some(t=>t.kind===kind))
+  const tools=`<div class="picker-tools">
+    ${action('import','导入旧配置','upload','plain')}
+    ${action('addSites',missing.length?'批量添加（'+missing.length+'）':'已全部添加','plus','tint',
+      (missing.length?'':'disabled ')+'title="补齐 V2EX、飞牛社区、阿里云盘和爱奇艺，默认暂停"')}
+    </div>`
   show('新建任务',`<section class="choices">
-    ${choices.map(([kind,title,desc])=>`<button data-action="template" data-kind="${kind}">${siteMark(kind)}<span><b>${title}</b><small>${desc}</small></span>${icon('arrow')}</button>`).join('')}
-    </section>
-    <section class="demo-links">
-      <div><b>离线演示模板</b><a href="/demo" target="_blank" rel="noopener">打开演示页 ${icon('arrow')}</a></div>
-      <p>在本地样例页回放点击过程，不使用账号或创建定时任务。</p>
-      <div>${state.demoChoices.map(({kind,name})=>`<a href="/demo#${esc(kind)}" target="_blank" rel="noopener">${esc(name)}</a>`).join('')}</div>
-    </section>
-    <div class="add-sites">
-      <div><b>已有 DailyCheckIn 配置？</b><p>直接导入登录信息，无需复制 Cookie。</p></div>
-      ${action('import','导入旧配置','upload','tint')}
+    ${choices.map(([kind,title,desc])=>`<button data-action="template" data-kind="${kind}">
+      ${siteMark(kind)}<span><b>${esc(title)}</b><small>${esc(desc)}</small></span>${icon('arrow')}</button>`).join('')}
+    </section>`,'picker',tools)
+}
+
+function officialLink({title,url},cls=''){
+  return `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${esc(title)}${icon('external')}</a>`
+}
+function onlineCard(kind){
+  const site=state.onlineSites[kind]
+  return `<article class="panel shortcut" data-online="${kind}">
+    <div class="line">${siteMark(kind)}<div class="name"><h2>${esc(site.name)}</h2>
+      <span>${esc(site.description)} · 官网操作</span></div></div>
+    <div class="shortcut-tools">
+      ${action('template',kind==='epic'?'限免与扫码':'扫码与详情','qr','','data-kind="'+kind+'"')}
+      ${officialLink(site.links[0],'direct')}
     </div>
-    <div class="add-sites">
-      <div><b>批量添加模板</b><p>补齐 V2EX、飞牛社区、阿里云盘和爱奇艺，默认暂停。</p></div>
-      ${action('addSites',missing.length?'批量添加（'+missing.length+'）':'已全部添加','plus','',missing.length?'':'disabled')}
-    </div>`,'picker')
+  </article>`
+}
+async function loadOffers(panel){
+  const refresh=panel.querySelector('button')
+  const list=panel.querySelector('.offers')
+  refresh.disabled=true
+  list.textContent='正在查询 Epic 中国区公开目录…'
+  try{
+    const data=await api('epic-offers')
+    if(!panel.isConnected)return
+    const dt=iso=>new Date(iso).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Shanghai',hour12:false})
+    const offers=data.offers.filter(o=>/^https:\/\/store\.epicgames\.com\/zh-CN\/p\/[a-zA-Z0-9_-]+$/.test(o.url))
+    const rows=offers.map(o=>`<div>${officialLink(o)}<small>截至 ${esc(dt(o.endsAt))}（北京时间）</small></div>`).join('')
+    list.innerHTML=`${rows||'<p>当前未查到可确认的中国区限免，请打开商城核对。</p>'}
+      <small>${esc(dt(data.checkedAt))} 查询 · 北京时间 · 最多缓存 5 分钟</small>`
+  }catch{
+    list.textContent='暂时无法读取限免目录，请直接打开免费游戏专区。'
+  }finally{refresh.disabled=false}
+}
+function onlinePanel(kind){
+  const site=state.onlineSites[kind],pinned=state.pinned.includes(kind)
+  show(site.name,`<div class="live-body">
+    <div class="handoff">
+      <div>
+        <div class="official-domain">${icon('world')}${esc(new URL(site.links[0].url).host)}</div>
+        <p>${esc(site.hint)}</p>
+        <div class="official-links">${site.links.map((link,i)=>officialLink(link,i?'':'direct')).join('')}</div>
+      </div>
+      <div class="scan">
+        <img class="official-qr" alt="${esc(site.name)}官网二维码" src="/qr/${kind}/0.svg">
+        <small>扫码打开官网</small>
+      </div>
+    </div>
+    ${kind==='epic'?`<section class="catalog"><div class="line"><b>中国区限免</b>
+      <button type="button" class="plain">${icon('reload')}重新查询</button></div>
+      <div class="offers" role="status"></div></section>`:''}
+    <p class="hint">只在官网登录和操作。Punchy 不接收账号、密码或 Cookie，也不会将打开网页记作打卡成功。</p>
+  </div><footer>${action('new','返回模板','back','plain')}<i></i>
+    ${action('pin',pinned?'取消固定':'固定到看板','pin',pinned?'':'tint','data-kind="'+kind+'"')}
+  </footer>`,'online')
+  if(kind==='epic'){
+    const panel=$('.online .catalog')
+    panel.querySelector('button').onclick=()=>loadOffers(panel)
+    loadOffers(panel)
+  }
 }
 
 // Discard unrelated accounts and keys in the browser, before any network request.
@@ -557,7 +557,7 @@ async function refresh(auto=false) {
   const id=++refreshId
   const data=await api('state')
   if(id!==refreshId||auto&&(modal.open||tab==='settings'||document.activeElement?.matches('input,select,button:active')))return
-  if(auto && $('.online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.busy,data.notice,data.bark,data.digest,data.settings,data.now,data.history[0]])===JSON.stringify([state.tasks,state.busy,state.notice,state.bark,state.digest,state.settings,state.now,state.history[0]]))return
+  if(auto && $('.system .online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.pinned,data.busy,data.notice,data.bark,data.digest,data.settings,data.now,data.history[0]])===JSON.stringify([state.tasks,state.pinned,state.busy,state.notice,state.bark,state.digest,state.settings,state.now,state.history[0]]))return
   state=data;render()
 }
 async function run(t,dry){
@@ -650,7 +650,18 @@ document.addEventListener('click',async e=>{
     switch(key){
       case 'nav':tab=btn.dataset.tab;historyId='';await refresh();break
       case 'new':choose();break
-      case 'simulate':await simulate();break
+      case 'pin':{
+        const kind=btn.dataset.kind,pinned=!state.pinned.includes(kind)
+        const panel=btn.closest('footer')
+        await api('pin',{kind,pinned})
+        if(panel.isConnected){
+          await closeModal()
+          filter='all';query=''
+          note(pinned?'已固定官网入口':'已取消固定')
+        }
+        await refresh()
+        break
+      }
       case 'import':importPanel();break
       case 'addSites':{
         const {added}=await api('add-sites')
@@ -660,6 +671,7 @@ document.addEventListener('click',async e=>{
       }
       case 'template':{
         const kind=btn.dataset.kind
+        if(Object.hasOwn(state.onlineSites,kind)){onlinePanel(kind);break}
         const item={...state.template,id:undefined}
         if(kind==='custom')Object.assign(item,{kind,name:'',url:'',login:'',success:'',end:'',steps:[{type:'text',value:'签到'}],times:['08:30']})
         if(services.includes(kind)){
@@ -714,7 +726,7 @@ document.addEventListener('click',async e=>{
 async function init(){
   await refresh()
   setInterval(()=>{
-    if(state&&!modal.open&&tab!=='settings'&&!document.hidden)refresh(true).catch(()=>{const el=$('.online');if(el)el.textContent='连接中断'})
+    if(state&&!modal.open&&tab!=='settings'&&!document.hidden)refresh(true).catch(()=>{const el=$('.system .online');if(el)el.textContent='连接中断'})
   },6000)
 }
 init().catch(()=>{app.textContent='无法连接 Punchy，请检查服务状态并使用局域网 IP 直接访问。'})

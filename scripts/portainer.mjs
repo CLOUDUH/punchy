@@ -18,12 +18,10 @@ const output=read('Dockerfile').toString()
   .replace('COPY *.mjs THIRD_PARTY_NOTICES ./\nCOPY public/ ./public/','RUN mkdir -p public\n'+inline([
     'server.mjs','lan.mjs','bark.mjs','digest.mjs','model.mjs','engine.mjs'
   ])+'\n'+inline([
-    'sites.mjs','community.mjs','aliyun.mjs','iqiyi.mjs','dci.mjs','simulation.mjs','THIRD_PARTY_NOTICES'
+    'sites.mjs','community.mjs','aliyun.mjs','iqiyi.mjs','dci.mjs','online.mjs','epic-offers.mjs','THIRD_PARTY_NOTICES'
   ])+'\n'+inline([
     'public/index.html','public/style.css',
     'public/app.js','public/icon.svg','public/hills.svg'
-  ])+'\n'+inline([
-    'public/demo.html','public/demo.js','public/demo.css'
   ]))
 assert(!/^COPY /m.test(output))
 const dir=new URL('dist/',root)
