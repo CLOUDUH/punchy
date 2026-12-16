@@ -4,7 +4,7 @@ export const aliyunSite = Object.freeze({
   name:'阿里云盘 · 好运签',
   url:'https://pages.alipan.com/mobile-page/web/dailycheck.html?disableNav=YES',
   loginUrl:'https://www.alipan.com/sign/in',
-  description:'仅识别官方「好运签」页面。网页可能要求前往 App，扫码登录不保证活动可用。请核对设备名额及平台对第三方工具的使用限制。'
+  description:'使用已保存的刷新令牌签到。请先确认设备名额和平台对第三方工具的使用限制。'
 })
 
 const failed = message=>({status:'failed',message})

@@ -7,7 +7,7 @@ export const iqiyiSite=Object.freeze({
   name:'爱奇艺 · 会员签到检测',
   url:hub,
   loginUrl:hub,
-  description:'原会员签到已于 2025 年 4 月下线。仅在会员中心重新提供明确的免费签到时可执行，不抽奖或领券。登录前请核对设备名额。'
+  description:'原会员签到已于 2025 年 4 月下线，仅检查会员中心的签到入口，不登录、不抽奖或领券。'
 })
 
 const failed=message=>({status:'failed',message})

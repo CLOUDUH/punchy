@@ -18,6 +18,7 @@ const paths={
   back:'M20 12H4l7-7M4 12l7 7', reload:'M20 10a8 8 0 1 0 0 5M20 4v6h-6',
   lan:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4',
   bell:'M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3zM10 21h4',
+  upload:'M4 15v5h16v-5M12 16V4m-5 5 5-5 5 5',
   list:'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11'
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
@@ -34,12 +35,12 @@ const tabs={grid:'任务看板',log:'执行记录',settings:'系统设置'}
 const current=id=>state.tasks.find(t=>t.id===id)
 const services=['v2ex','aliyun','fnos','iqiyi']
 const service=t=>state.sites?.[t.kind]
-const linked=t=>t.source==='dci'
-const configured=t=>state.dci.includes(t.kind)
-const refreshesToken=t=>linked(t)&&t.kind==='aliyun'
-const tokenWarning='阿里云盘执行时会刷新授权，旧令牌可能失效，影响原登录或 DCI。请先暂停旧 DCI 的阿里云盘任务，并核对平台对第三方工具的使用限制。'
-const sessionWarning='每个任务使用独立浏览器，无需复制 Cookie。网站可能限制设备数，登录后请确认办公电脑仍能访问，再启用任务。'
-const iqiyiWarning='爱奇艺已公告自 2025 年 4 月 1 日起下线网页会员签到。仅在会员中心重新提供免费签到时执行，不参与旧版抽奖。'
+const refreshesToken=t=>t.kind==='aliyun'
+const retired=t=>t.kind==='iqiyi'
+const needsToken=t=>refreshesToken(t)&&!t.hasCredential
+const tokenWarning='执行时会刷新授权，旧令牌可能失效，影响原登录或 DCI。请先暂停旧任务并核对平台的使用限制。'
+const sessionWarning='网站可能限制登录设备数。登录后请确认办公电脑仍可正常访问，再启用任务。'
+const iqiyiWarning='爱奇艺会员签到已于 2025 年 4 月 1 日下线。仅保留入口检查，无需登录，不参与抽奖或领券。'
 const serviceMarks={'115':'115',v2ex:'V2',fnos:'fn',aliyun:'云',iqiyi:'iQ'}
 function siteMark(kind,name){
   const mark=serviceMarks[kind]
@@ -55,16 +56,25 @@ function windows(times,jitter) {
   return starts.map(time=>limit?`${time}–${format(minutes(time)+limit)}`:time)
 }
 function taskHint(t,r) {
-  if(linked(t)&&!configured(t))return '<p class="warning">未找到可用的 DCI 配置。请检查只读挂载，或暂停后改用浏览器登录。</p>'
-  if(t.dciChanged)return '<p class="warning">DCI 登录信息已变化，任务已自动暂停。请核对账号后重新启用。</p>'
-  if(attention(t.plan.status))return '<p class="warning">'+esc(t.last.message)+'</p>'
+  if(needsToken(t))return '<p class="warning">请在编辑中填入刷新令牌，保存后即可检查授权配置。</p>'
+  if(t.dciChanged)return '<p class="warning">登录信息已变化，任务已自动暂停。请先核对账号。</p>'
+  if(attention(t.plan.status))return '<p class="warning">'+esc(t.last.message)+(t.hasCredential&&t.enabled&&t.last.status==='login'?' 请先暂停任务再更新登录信息。':'')+'</p>'
   if(t.enabled||r)return ''
-  let copy=linked(t)?'先暂停旧 DCI 的同站任务，再检查状态。':'请先登录网站并检查状态，确认后打开右上角开关。'
-  if(service(t)&&!linked(t))copy='请先登录网站并检查状态，确认办公电脑仍可使用后再启用。'
-  if(refreshesToken(t))copy=tokenWarning+'检查状态仅检查本地配置。'
-  if(t.kind==='aliyun'&&!linked(t))copy='网页可能要求在阿里云盘 App 内签到。'+copy
-  if(t.kind==='iqiyi')copy=iqiyiWarning
+  let copy=t.hasCredential?'已保存登录信息，无需重复登录。请先检查状态。':'登录后请检查状态，确认无误再启用。'
+  if(refreshesToken(t))copy='已保存刷新令牌。检查状态只核对本地配置，不会刷新授权。'
   return '<p class="hint">'+esc(copy)+'</p>'
+}
+function digestProgress(){
+  const d=state.digest
+  if(!d?.total)return ''
+  const active=(state.bark.hasUrl&&state.bark.events.length)||state.settings.notify!=='off'
+  const pending=d.total-d.finished
+  const remaining=d.sent?'今日汇总已处理':pending>0?'还需等待 '+pending+' 项，含重试':'今日计划均已结束'
+  return `<div class="digest" aria-live="polite">
+    ${icon('bell')}<strong>今日汇总</strong><span>已结束 ${d.finished} / ${d.total} 项</span>
+    <progress value="${d.finished}" max="${d.total}" aria-label="今日汇总进度"></progress>
+    <small>北京时间 · ${active?remaining:'推送未开启'}</small>
+  </div>`
 }
 function note(s) {
   toast.textContent=s; toast.hidden=false
@@ -95,6 +105,7 @@ function render() {
   v.innerHTML=`<section class="hero"><div class="stamp">${icon('calendar')}${date.getUTCFullYear()} 年 ${date.getUTCMonth()+1} 月 ${date.getUTCDate()} 日　星期${week[(date.getUTCDay()+6)%7]}</div>
     <div class="score"><strong>${done}</strong><span>/ ${today.length}</span>今日已完成</div>
     <div class="legend"><span>待执行 <b>${today.length-done-failed}</b></span><span>需关注 <b>${failed}</b></span><span>已暂停 <b>${state.tasks.filter(t=>!t.enabled).length}</b></span></div></section>
+    ${digestProgress()}
     ${state.notice?.ok===false?'<p class="warning">最近一次 Webhook 投递失败，请前往系统设置检查通知地址。</p>':''}
     ${state.bark.notice?.ok===false?'<p class="warning">最近一次 Bark 推送失败，请前往系统设置检查推送链接。</p>':''}
     <div class="heading"><h1>打卡任务 <small>${state.tasks.length}</small></h1><div class="search">${icon('search')}<input id="q" placeholder="搜索任务" aria-label="搜索任务" value="${esc(query)}"></div>
@@ -113,13 +124,18 @@ function card(t){
   const status=active?(state.busy.mode==='open'?'open':state.busy.mode==='dry'?'dry':'running'):p.status
   const r=state.history.find(x=>x.id===t.id)
   const next=p.next?(p.due?'即将执行':(p.next.slice(0,10)===p.day?'今天':p.next.slice(0,10))+' '+p.next.slice(-5)):'—'
-  const missing=linked(t)&&!configured(t)
-  const disabled=state.busy||missing?'disabled':''
+  const disabled=state.busy||needsToken(t)?'disabled':''
   const intervals=windows(t.times,t.jitter??30)
+  const heading=`${siteMark(t.kind,t.name)}<div class="name"><h2>${esc(t.name)}</h2><span>${esc(new URL(t.url).hostname)}</span></div>`
+  const tools=action('history','记录','log','plain')+action('edit','编辑','edit','plain',active?'disabled':'')+'<i></i>'
+  if(retired(t))return `<article class="panel task retired" data-id="${t.id}">
+    <div class="line">${heading}${active?badge(status):'<span class="badge">已下线</span>'}</div>
+    <p>${iqiyiWarning}</p><div class="actions">${tools}${action('dry','检查状态','inspect','',disabled)}</div>
+  </article>`
+  const loginTitle=session?'返回登录窗口':t.hasCredential?'重新登录':'登录网站'
   return `<article class="panel task" data-id="${t.id}">
-    <div class="line">${siteMark(t.kind,t.name)}
-    <div class="name"><h2>${esc(t.name)}</h2><span>${esc(new URL(t.url).hostname)}${service(t)?(linked(t)?' · DCI':' · 独立浏览器'):''}</span></div>
-    ${badge(status)}<button type="button" class="switch" role="switch" aria-checked="${t.enabled}" aria-label="${t.enabled?'暂停':'启用'}任务" data-action="toggle" ${active||(!t.enabled&&missing)?'disabled':''}></button></div>
+    <div class="line">${heading}
+    ${badge(status)}<button type="button" class="switch" role="switch" aria-checked="${t.enabled}" aria-label="${t.enabled?'暂停':'启用'}任务" data-action="toggle" ${active||(!t.enabled&&needsToken(t))?'disabled':''}></button></div>
     <div class="details">
       <div><span>${icon('clock')}执行时间</span><strong>${t.days.length===7?'每天':'周'+t.days.map(d=>week[d-1]).join('、')} ${esc(intervals[0])}${t.times.length>1?' <small>+'+(t.times.length-1)+' 次重试</small>':''}</strong>
         ${p.today&&t.jitter?'<small>今日计划 '+esc(p.actualTimes.join('、'))+'</small>':''}</div>
@@ -128,8 +144,8 @@ function card(t){
       <div><span>${icon('log')}最近记录</span><strong>${r?esc((r.day===p.day?'今天':r.day.slice(5))+' '+r.time+' · '+label[r.status]):'暂无记录'}</strong></div>
     </div>
     ${taskHint(t,r)}
-    <div class="actions">${action('history','记录','log','plain')}${action('edit','编辑','edit','plain',active?'disabled':'')}<i></i>
-    ${linked(t)?'':action('open',session?'返回登录窗口':'登录网站','browser','',session?'':disabled)}${action('dry','检查状态','inspect','',disabled)}
+    <div class="actions">${tools}
+    ${refreshesToken(t)?'':action('open',loginTitle,'browser','',session?'':t.hasCredential&&t.enabled?'disabled title="请先暂停任务再重新登录"':disabled)}${action('dry','检查状态','inspect','',disabled)}
     ${action('run','立即执行','play','tint',disabled||p.done||p.day<t.start||t.end&&p.day>t.end?'disabled':'')}</div>
   </article>`
 }
@@ -205,10 +221,11 @@ function barkPanel(form) {
   form.innerHTML=`<div class="setting-title">${icon('bell')}<h2>Bark 推送</h2><span class="badge ${enabled?'done':''}">${enabled?'已开启':'未开启'}</span></div>
     <label>Bark 推送链接<input name="url" type="password" autocomplete="off" spellcheck="false" placeholder="${hasUrl?'已保存，留空沿用原链接':'https://api.day.app/KEY'}"></label>
     <p>粘贴 Bark App 中的公网 HTTPS 链接。保存后隐藏设备密钥，测试只使用已保存的链接。</p>
-    <fieldset class="bark-events"><legend>通知选项</legend>
+    <fieldset class="bark-events"><legend>每日汇总内容</legend>
       ${Object.entries(barkEvents).map(([value,[title,desc]])=>`<label class="inline"><input type="checkbox" name="events" value="${value}" ${events.includes(value)?'checked':''}>${title}<small>${desc}</small></label>`).join('')}
     </fieldset>
-    <p>仅在手动或定时执行时推送，检查状态不会推送。全部取消可暂停推送。</p>
+    <p>按北京时间，今日任务及重试全部结束后，Bark 合并推送一条。只汇总勾选的结果，没有匹配项时不推送。</p>
+    <p>检查状态不推送。手动执行结果立即在网页显示，属于今日计划的计入汇总，不单独推送。测试推送立即发送。</p>
     ${hasUrl?'<label class="inline"><input type="checkbox" name="clear">删除链接并关闭 Bark 推送</label>':''}
     <div role="status" class="delivery">${delivery(notice,'Bark')}</div>
     <div class="actions"><button class="primary">保存推送</button><button type="button" class="test" ${hasUrl?'':'disabled'}>测试推送</button></div>`
@@ -240,11 +257,12 @@ function generalPanel(form) {
   form.innerHTML=`<div class="setting-title">${icon('clock')}<h2>调度与 Webhook</h2></div>
     <div class="general-fields">
       <label>默认时区<select name="zone">${options(Object.fromEntries([...new Set([s.zone,'Asia/Shanghai','UTC',...Intl.supportedValuesOf('timeZone')])].map(z=>[z,z])),s.zone)}</select></label>
-      <label>Webhook 通知范围<select name="notify">${options({off:'关闭通知',error:'仅异常时',all:'所有执行结果'},s.notify)}</select></label>
+      <label>Webhook 每日汇总<select name="notify">${options({off:'关闭通知',error:'仅异常结果',all:'全部结果'},s.notify)}</select></label>
       <label>HTTPS Webhook<input type="password" name="hook" autocomplete="off" placeholder="${s.hasHook?'已保存，留空沿用原地址':'https://…'}"></label>
     </div>
     <p>内置站点使用北京时间。通用网页按默认时区运行，保存后生效。</p>
-    <p>Webhook 与 Bark 独立发送。向公网地址 POST JSON，字段为 title、body 和 status。测试使用已保存的地址。</p>
+    <p>按北京时间，今日任务及重试全部结束后，Webhook 与 Bark 各发送一条符合设置的汇总。手动执行不单独推送，测试立即发送。</p>
+    <p>Webhook 向公网地址 POST JSON，字段为 title、body 和 status。汇总的 status 为 summary，测试使用已保存的地址。</p>
     ${s.hasHook?'<label class="inline"><input type="checkbox" name="clear">清除地址并关闭通知</label>':''}
     ${delivery(state.notice,'Webhook')}
     <div class="actions"><button class="primary">保存设置</button>${action('test','发送测试','','',s.hasHook?'':'disabled')}</div>`
@@ -270,95 +288,168 @@ function show(title,html,cls='') {
 }
 function choose(){
   const choices=[
-    ['v2ex','V2EX','每日登录领取铜币'],
-    ['aliyun','阿里云盘','好运签 · 可能需要 App'],
-    ['fnos','飞牛社区','社区每日打卡'],
-    ['iqiyi','爱奇艺','核对签到入口 · 不含抽奖'],
-    ['115','115 · 好运天天见','每日免费报名'],
-    ['custom','通用网页','自定义文字或 CSS 步骤']
+    ['115','115 · 好运天天见','扫码登录 · 每日免费报名'],
+    ['v2ex','V2EX','登录领取每日铜币'],
+    ['fnos','飞牛社区','登录社区每日打卡'],
+    ['aliyun','阿里云盘','填入刷新令牌'],
+    ['iqiyi','爱奇艺','签到已下线 · 仅检查'],
+    ['custom','通用网页','自定义网页与打卡步骤']
   ]
   const missing=services.filter(kind=>!state.tasks.some(t=>t.kind===kind))
   show('新建任务',`<section class="choices">
     ${choices.map(([kind,title,desc])=>`<button data-action="template" data-kind="${kind}">${siteMark(kind)}<span><b>${title}</b><small>${desc}</small></span>${icon('arrow')}</button>`).join('')}
     </section>
     <div class="add-sites">
-      <p>批量添加 V2EX、阿里云盘、飞牛社区和爱奇艺。跳过已有站点，默认暂停，使用独立浏览器。</p>
-      ${action('addSites',missing.length?'批量添加（'+missing.length+'）':'已全部添加','plus','tint',missing.length?'':'disabled')}
+      <div><b>已有 DailyCheckIn 配置？</b><p>直接导入登录信息，无需复制 Cookie。</p></div>
+      ${action('import','导入旧配置','upload','tint')}
+    </div>
+    <div class="add-sites">
+      <div><b>批量添加模板</b><p>补齐 V2EX、飞牛社区、阿里云盘和爱奇艺，默认暂停。</p></div>
+      ${action('addSites',missing.length?'批量添加（'+missing.length+'）':'已全部添加','plus','',missing.length?'':'disabled')}
     </div>`,'picker')
 }
-function sourcePanel(t) {
-  return `<section class="source-panel">
-    <div class="source-identity">${siteMark(t.kind)}<div><b>${esc(service(t).name)}</b><small>${esc(service(t).url)}</small></div></div>
-    <label>登录方式<select name="source" ${t.enabled?'disabled':''}>
-      <option value="browser">独立浏览器登录</option>
-      ${configured(t)||linked(t)?`<option value="dci" ${linked(t)?'selected':''}>使用 DCI 配置</option>`:''}
-    </select></label>
-    ${t.enabled?'<p>请先暂停任务，再切换登录方式。</p>':''}
-    <div id="loginHint"></div>
-    <details><summary>如何使用已有的 DCI 配置</summary>
-      <p>可将原 DCI 的单个配置文件只读挂载至 <code>/run/dci/config.json</code>，每站只使用第一条有效记录。请先暂停旧 DCI 的同站任务，避免重复提交。</p>
-      <p>${configured(t)?'已识别此站记录，登录状态仍需核验。':'当前未识别到此站的可用记录。挂载并重启后刷新页面。'}</p>
-    </details>
-  </section>`
-}
-function loginHint(t) {
-  const field=$('#editor [name=source]')
-  const update=()=>{
-    const dci=field.value==='dci'
-    const extra=t.kind==='iqiyi'?iqiyiWarning:!dci?service(t).description:''
-    $('#loginHint').innerHTML=`
-      ${extra?'<p>'+esc(extra)+'</p>':''}
-      ${dci?'<p class="hint">使用本站第一条有效记录，无需手动复制 Cookie。DCI 模式不提供交互式登录窗口。</p>':'<p class="hint">'+sessionWarning+'</p>'}
-      ${dci&&t.kind==='v2ex'?'<p>如旧配置包含无认证的局域网 HTTP 代理，将仅对本站沿用。</p>':''}
-      ${dci&&t.kind==='aliyun'?`<p class="warning">${tokenWarning}检查状态不刷新令牌。</p>
-        <label class="inline"><input type="checkbox" name="dciConsent" required>已暂停旧任务，了解并接受授权失效风险</label>`:''}`
+
+// Discard unrelated accounts and keys in the browser, before any network request.
+function importFields(doc){
+  const out={}
+  const placeholder=/^(?:x+|your[_ -]?(?:cookie|refresh[_ -]?token)|placeholder|example)$/i
+  for(const key of ['V2EX','FNNASCLUB','ALIYUN']){
+    if(!Array.isArray(doc?.[key]))continue
+    for(const row of doc[key].slice(0,128)){
+      const raw=key==='ALIYUN'?row?.refresh_token:row?.cookie
+      if(typeof raw!=='string'||raw.length>32768||/[\x00-\x1f\x7f]|多账号|示例|请填写|请参考/.test(raw))continue
+      const value=raw.trim()
+      if(key==='ALIYUN'){
+        if(!/^[\x21-\x7e]{16,4096}$/.test(value)||placeholder.test(value))continue
+        out[key]=[{refresh_token:value}]
+      }else{
+        const pairs=value.split(';').map(s=>s.trim()).filter(s=>{
+          const at=s.indexOf('=')
+          const name=s.slice(0,at).trim(),v=s.slice(at+1).trim()
+          return at>0&&/^[\w!#$%&'*+.^`|~-]{1,256}$/.test(name)&&/^[\x21-\x7e]+$/.test(v)&&!placeholder.test(v)&&
+            !/^(path|domain|max-age|expires|samesite|secure|httponly)$/i.test(name)
+        })
+        if(!pairs.length||pairs.length>128||pairs.some(p=>p.length>4097))continue
+        const item={cookie:pairs.join(';')}
+        if(key==='V2EX'&&row.proxy&&String(row.proxy).trim()){
+          let p
+          try{p=new URL(row.proxy)}catch{}
+          if(!p||typeof row.proxy!=='string'||!/^http:\/\/[\d.]+(?::\d{1,5})?\/?$/i.test(row.proxy.trim())||p.protocol!=='http:'||!p.hostname.match(/^(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/)||
+            p.username||p.password||p.search||p.hash||p.pathname!=='/'||p.port==='0'){
+            throw Error('原 V2EX 代理不兼容。只支持无需认证的局域网 HTTP 代理，尚未导入任何站点。')
+          }
+          item.proxy=p.origin
+        }
+        out[key]=[item]
+      }
+      break
+    }
   }
-  field.onchange=update
-  update()
+  if(!Object.keys(out).length)throw Error('没有找到可用的 V2EX、飞牛社区或阿里云盘记录。')
+  return out
+}
+
+function importPanel(){
+  show('导入旧配置',`<form id="import">
+    <section class="body">
+      <label>DailyCheckIn 配置文件<input name="file" type="file" accept=".json,application/json" required></label>
+      <p>浏览器在本地筛选 config.json，仅向 Punchy 发送 V2EX、飞牛社区和阿里云盘各自的首条可用登录信息及 V2EX 内网代理。请在可信局域网操作。</p>
+      <p class="hint">导入后保持暂停，不执行打卡，不刷新授权。已启用或已有登录信息的任务会跳过。</p>
+    </section>
+    <footer><i></i>${action('close','取消')}<button class="primary">导入并保存</button></footer>
+  </form>`)
+  const form=$('#import')
+  form.onsubmit=submit(async({file})=>{
+    if(!file.size||file.size>1024*1024)throw Error('请选择不超过 1 MB 的 JSON 文件。')
+    let doc
+    try{doc=JSON.parse((await file.text()).replace(/^\uFEFF/,''))}
+    catch{throw Error('无法解析文件，请确认是 UTF-8 编码的 DailyCheckIn 配置文件。')}
+    if(!form.isConnected)return
+    const {imported,skipped}=await api('import',importFields(doc))
+    const names=ids=>ids.map(id=>esc(state.sites[id].name)).join('、')
+    if(form.isConnected)show('导入结果',`<section class="block">
+      <h3>${imported.length?'已保存 '+imported.length+' 个站点的登录信息':'没有需要导入的站点'}</h3>
+      ${imported.length?`<p>${names(imported)}</p><p class="hint">任务保持暂停。请先暂停同站旧任务，再核对账号和签到状态。</p>`:''}
+      ${imported.includes('aliyun')?`<p class="warning">阿里云盘${tokenWarning}</p>`:''}
+      ${skipped.length?`<p>已跳过 ${names(skipped)}，原有任务保持不变。</p>`:''}
+      </section><footer><i></i>${action('close','知道了','','primary')}</footer>`)
+    filter='all';query=''
+    await refresh()
+  })
+}
+
+function templatePanel(t){
+  const is115=t.kind==='115'
+  const description=is115?'仅报名当天的免费活动，刷新后核对报名状态。':
+    retired(t)?iqiyiWarning:refreshesToken(t)?'用刷新令牌签到，无需登录网页。检查状态只核对本地配置。':service(t).description
+  const name=is115?'115 · 好运天天见':service(t).name
+  return `<div class="template-info">${siteMark(t.kind)}<div><b>${esc(name)}</b><p>${esc(description)}</p></div></div>
+    ${retired(t)?'':refreshesToken(t)?`
+      <label>刷新令牌（Refresh Token）
+        <input type="password" name="refreshToken" autocomplete="off" spellcheck="false" minlength="16" maxlength="4096"
+          ${t.enabled?'disabled':''} placeholder="${t.hasCredential?'已保存，留空沿用原令牌':'请输入阿里云盘刷新令牌'}">
+      </label>
+      ${t.enabled?'<p>请先暂停任务再更新令牌。</p>':''}
+      <p class="warning">保存不会触发签到。${tokenWarning}</p>`:
+      `<p class="hint">${t.hasCredential?'已保存登录信息，无需重复登录。重新登录前请先暂停任务。':sessionWarning}</p>`}`
 }
 const input=(name,v,placeholder='',more='')=>`<input name="${name}" value="${esc(v)}" placeholder="${esc(placeholder)}" ${more}>`
-function editor(t){
-  draft=structuredClone(t)
-  const is115=t.kind==='115',site=service(t)
-  show(t.id?'编辑任务':site?'新建站点任务':is115?'新建 115 任务':'新建网页任务',`<form id="editor">
-    <section class="body">
-    <label>任务名称${input('name',t.name,'例如 每日签到','required maxlength="60"')}</label>
-    ${site?sourcePanel(t):`<label>网页地址${input('url',t.url,'https://…','type="url" required maxlength="2048" '+(is115?'readonly':''))}</label>`}
-    ${site?'':is115?`<p class="hint">仅在「好运天天见」页的报名日期为今天，且按钮文字符合规则时点击。点击后刷新核对结果。</p>
-      <label>报名按钮文字${input('button',t.steps[0].value,'免费报名','required maxlength="50"')}</label><p>默认识别“免费报名”“立即报名”等常见文字。若检查失败，可按网页上的完整文字修改。</p>`:
-      `<h3>操作步骤</h3><div id="steps"></div>${action('addStep','添加步骤','plus','plain')}
-       <label>成功标志${input('success',t.success,'例如 今日已签到','required maxlength="300"')}</label>
-       <p>页面出现这段可见文字时，跳过点击或判定成功。可用 {{date}} 代入当天日期（YYYY-MM-DD）。</p>
-       <details ${t.scope||t.frame||t.login?'open':''}><summary>更多定位与登录设置</summary>
-       <label>未登录提示文字${input('login',t.login,'例如 请先登录')}</label>
-       <label>页面范围 · CSS${input('scope',t.scope,'例如 #checkin-panel')}</label>
-       <label>内嵌页面 · iframe CSS${input('frame',t.frame,'例如 iframe#main')}</label>
-       </details>`}
-    <h3>执行计划 <small>${esc(t.kind==='custom'?state.settings.zone:'北京时间')}</small></h3>
+function schedule(t){
+  const compact=!t.id&&t.kind!=='custom'
+  const title=compact?`<details class="schedule"><summary>执行计划 <small id="firstTime"></small></summary>`:
+    `<h3>执行计划 <small>${esc(t.kind==='custom'?state.settings.zone:'北京时间')}</small></h3>`
+  return `${title}
     <div class="week">${week.map((d,i)=>`<label><input type="checkbox" name="day" value="${i+1}" ${t.days.includes(i+1)?'checked':''}><span>${d}</span></label>`).join('')}</div>
     <div id="times"></div>
     <div class="delay"><label>最大随机延迟（分钟）${input('jitter',t.jitter??30,'30','type="number" min="0" max="180" step="1" inputmode="numeric" required')}</label>
       <output id="windowPreview" aria-live="polite"></output></div>
     <p>可设 0–180 分钟，0 为准点执行。每日随机顺延，当天重试同步顺延，最晚 23:59。成功后当天不再重试。</p>
     <div class="pair"><label>开始日期${input('start',t.start,'','type="date"')}</label><label>截止日期（含当天）${input('end',t.end,'','type="date"')}</label></div>
-    <p>日期留空表示不限。${t.enabled?'当前任务已启用，更改后可能立即补跑。':'保存后请先检查状态，确认后再启用。'}</p>
+    <p>日期留空表示不限。${t.enabled?'当前任务已启用，更改后可能立即补跑。':'保存后请先检查状态，确认后再启用。'}</p>${compact?'</details>':''}`
+}
+function editor(t){
+  draft=structuredClone(t)
+  const is115=t.kind==='115',custom=t.kind==='custom'
+  const launch=!t.id&&!custom&&!retired(t)&&!refreshesToken(t)
+  show(t.id?'编辑任务':custom?'新建网页任务':'新建任务',`<form id="editor">
+    <section class="body">
+    ${custom?'':templatePanel(t)}
+    <label>任务名称${input('name',t.name,'例如 每日签到','required maxlength="60"')}</label>
+    ${custom?`<label>网页地址${input('url',t.url,'https://…','type="url" required maxlength="2048"')}</label>
+       <h3>操作步骤</h3><div id="steps"></div>${action('addStep','添加步骤','plus','plain')}
+       <label>成功标志${input('success',t.success,'例如 今日已签到','required maxlength="300"')}</label>
+       <p>页面出现这段可见文字时，跳过点击或判定成功。可用 {{date}} 代入当天日期（YYYY-MM-DD）。</p>
+       <details ${t.scope||t.frame||t.login?'open':''}><summary>更多定位与登录设置</summary>
+       <label>未登录提示文字${input('login',t.login,'例如 请先登录')}</label>
+       <label>页面范围 · CSS${input('scope',t.scope,'例如 #checkin-panel')}</label>
+       <label>内嵌页面 · iframe CSS${input('frame',t.frame,'例如 iframe#main')}</label>
+       </details>`:''}
+    ${retired(t)?'':schedule(t)}
+    ${is115?`<details><summary>高级设置</summary>
+      <label>报名按钮文字${input('button',t.steps[0].value,'免费报名','maxlength="50"')}</label>
+      <p>默认识别“免费报名”“立即报名”等常见文字。若检查失败，可按网页上的完整文字修改。</p></details>`:''}
     </section>
-    <footer>${t.id?action('delete','删除任务','trash','danger'):''}<i></i>${action('close','取消')}<button class="primary">保存任务</button></footer>
+    <footer>${t.id?action('delete','删除任务','trash','danger'):''}<i></i>${action('close','取消')}<button class="primary">${launch?'保存并登录':'保存任务'}</button></footer>
   </form>`,'editor')
-  if(site)loginHint(t)
-  renderSteps();renderTimes()
-  $('#times').oninput=$('[name=jitter]').oninput=showWindows
-  $('#editor').onsubmit=submit(async b=>{
-    readDraft()
-    const form=new FormData($('#editor'))
-    const task={...draft,name:b.name,url:site?site.url:b.url,start:b.start,end:b.end,days:form.getAll('day').map(Number),jitter:Number(b.jitter)}
-    if(site) {
-      task.source=b.source||draft.source||'browser'
-      if(refreshesToken(task)) task.dciConsent=!!b.dciConsent
-    }else if(is115) task.steps[0].value=b.button
-    else Object.assign(task,{success:b.success,login:b.login,scope:b.scope,frame:b.frame})
-    await api('save',task)
-    modal.close();filter='all';query='';await refresh();note('任务已保存')
+  const form=$('#editor')
+  if(!retired(t)){
+    renderSteps();renderTimes()
+    $('#times').oninput=$('#editor .week').onchange=$('[name=jitter]').oninput=showWindows
+  }
+  form.onsubmit=submit(async b=>{
+    if(!retired(t))readDraft()
+    const task={...draft,name:b.name}
+    if(!retired(t))Object.assign(task,{start:b.start,end:b.end,days:new FormData(form).getAll('day').map(Number),jitter:Number(b.jitter)})
+    if(refreshesToken(t)&&b.refreshToken?.trim())Object.assign(task,{refreshToken:b.refreshToken.trim(),dciConsent:true})
+    if(is115)task.steps[0].value=b.button.trim()||'免费报名'
+    if(custom)Object.assign(task,{url:b.url,success:b.success,login:b.login,scope:b.scope,frame:b.frame})
+    const {id,hasCredential}=await api('save',task)
+    const continueLogin=launch&&!hasCredential&&form.isConnected
+    if(form.isConnected){modal.close();modal.replaceChildren()}
+    filter='all';query=''
+    await refresh()
+    if(continueLogin&&!modal.open)await openScreen(current(id)||{...task,id})
+    else note('任务已保存')
   })
 }
 const stepTypes={text:'点击文字',css:'点击 CSS',wait:'等待文字',delay:'等待毫秒'}
@@ -388,24 +479,34 @@ function showWindows(){
   const slots=all('#times input').map(i=>i.value)
   const text=jitter.validity.valid?windows(slots,Number(jitter.value)).join('、'):''
   $('#windowPreview').textContent=text?'执行范围　'+text:''
+  if($('#firstTime')){
+    const days=all('#editor [name=day]:checked').map(f=>week[f.value-1])
+    const when=days.length===7?'每天':days.length?'周'+days.join('、'):'未选日期'
+    const first=text.split('、')[0]
+    $('#firstTime').textContent='北京时间 · '+when+' '+first+(slots.length>1?' 等 '+slots.length+' 个时段':'')
+  }
 }
 async function refresh(auto=false) {
   const id=++refreshId
   const data=await api('state')
   if(id!==refreshId||auto&&(modal.open||tab==='settings'||document.activeElement?.matches('input,select,button:active')))return
-  if(auto && $('.online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.busy,data.notice,data.bark.notice,data.now,data.history[0]])===JSON.stringify([state.tasks,state.busy,state.notice,state.bark.notice,state.now,state.history[0]]))return
+  if(auto && $('.online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.busy,data.notice,data.bark,data.digest,data.settings,data.now,data.history[0]])===JSON.stringify([state.tasks,state.busy,state.notice,state.bark,state.digest,state.settings,state.now,state.history[0]]))return
   state=data;render()
 }
 async function run(t,dry){
-  const prompt=dry?(refreshesToken(t)?'仅检查本地 DCI 配置，不会刷新令牌。':'正在检查页面，不会点击任务按钮。'):'正在执行并核对结果…'
+  const prompt=dry?(refreshesToken(t)?'仅检查本地令牌，不会刷新授权。':'正在检查页面，不会点击任务按钮。'):'正在执行并核对结果…'
   show(dry?'检查状态':'正在执行',`<div class="block"><h3>${esc(t.name)}</h3><p class="working" data-id="${t.id}">${prompt}</p></div>`)
   const r=await api('run',{id:t.id,dry,dciConsent:!dry&&refreshesToken(t)})
-  if(modal.open && $('.working')?.dataset.id===t.id) show(dry?'检查结果':'执行结果',`<section class="block"><h3>${esc(t.name)}　${badge(r.status)}</h3><p>${esc(r.message)}</p>${dry?'<p>检查不点击打卡按钮，不计入今日完成次数。访问网页本身可能更新登录状态。</p>':''}</section><footer><i></i>${action('close','知道了','','primary')}</footer>`)
+  if(modal.open && $('.working')?.dataset.id===t.id) show(dry?'检查结果':'执行结果',`<section class="block"><h3>${esc(t.name)}　${badge(r.status)}</h3><p>${esc(r.message)}</p>${dry&&!refreshesToken(t)?'<p>检查不点击打卡按钮，不计入今日完成次数。访问网页本身可能更新登录状态。</p>':''}</section><footer><i></i>${action('close','知道了','','primary')}</footer>`)
   else note(r.message)
   await refresh()
 }
 async function openScreen(t) {
-  if(linked(t))return
+  if(retired(t)||refreshesToken(t))return
+  if(t.hasCredential && !state.own){
+    if(t.enabled)throw Error('请先暂停任务再重新登录。')
+    if(!confirm('已有登录信息。保存重新登录的结果将替换本任务的原会话，旧配置文件不会改变。确认继续登录？'))return
+  }
   const id=t.id
   show('登录网站',`<div class="block"><p class="opening">正在打开 ${esc(new URL(service(t)?.loginUrl||t.url).host)} …</p></div>`)
   if(!(state.own && state.busy?.id===id))await api('open',{id})
@@ -414,11 +515,11 @@ async function openScreen(t) {
     <div class="tools">${mini('back','后退','back')}${mini('reload','刷新','reload')}<b id="origin"></b></div>
     <img id="screen" width="1200" height="800" alt="正在加载远程网页…" tabindex="0">
     <div class="tools"><input id="text" type="password" autocomplete="off" aria-label="向网页输入" placeholder="先点网页输入框，再在此输入文字">${action('type','输入')}${action('enter','回车')}${action('down','下滚')}${action('up','上滚')}</div>
-    <p>核对域名后扫码或点击登录。网站设备限制可能导致办公电脑下线，请在登录后核实。5 分钟无操作或打开满 20 分钟自动保存并关闭。</p>
-    </div><footer><i></i>${action('close','保存登录并关闭','check','primary')}</footer>`,'viewer')
+    <p>核对域名后扫码或点击登录。网站设备限制可能导致办公电脑下线，请在登录后核实。5 分钟无操作或打开满 20 分钟自动关闭。${t.hasCredential?'只有点“保存登录并关闭”才会替换原会话。关闭窗口或超时将保留原会话。':'关闭时自动保存。'}</p>
+    </div><footer><i></i>${action('saveLogin','保存登录并关闭','check','primary')}</footer>`,'viewer')
   const img=$('#screen')
   let url,queue=Promise.resolve()
-  const session=remote={id,drain:()=>queue,dispose:()=>{if(url)URL.revokeObjectURL(url)},send:act=>{
+  const session=remote={id,linked:t.hasCredential,drain:()=>queue,dispose:()=>{if(url)URL.revokeObjectURL(url)},send:act=>{
     queue=queue.then(()=>api('input',{id,action:act})).catch(error)
   }}
   const pos=e=>{
@@ -453,17 +554,17 @@ async function openScreen(t) {
   frame()
 }
 let saving=false
-async function closeModal(){
+async function closeModal(replace=false){
   if(saving)return
-  if(!remote){modal.close();return}
-  const {id,dispose,drain}=remote
+  if(!remote){modal.close();modal.replaceChildren();return}
+  const {id,linked,dispose,drain}=remote
   saving=true;remote=null;dispose()
-  modal.innerHTML='<div class="block">正在保存网站登录状态…</div>'
+  modal.innerHTML='<div class="block">正在关闭登录窗口…</div>'
   try{
     await drain()
-    await api('close',{id})
+    await api('close',replace?{id,replace:true}:{id})
     await refresh()
-    note('登录状态已保存')
+    note(linked&&!replace?'已保留原会话':'登录状态已保存')
   }finally{
     saving=false
     modal.close()
@@ -482,10 +583,11 @@ document.addEventListener('click',async e=>{
     switch(key){
       case 'nav':tab=btn.dataset.tab;historyId='';await refresh();break
       case 'new':choose();break
+      case 'import':importPanel();break
       case 'addSites':{
         const {added}=await api('add-sites')
         modal.close();filter='all';query='';await refresh()
-        note(added?'已添加 '+added+' 个暂停的任务，登录后请先检查状态':'所有站点均已添加')
+        note(added?'已添加 '+added+' 个任务，默认暂停，请按卡片提示完成设置':'所有站点均已添加')
         break
       }
       case 'template':{
@@ -494,7 +596,7 @@ document.addEventListener('click',async e=>{
         if(kind==='custom')Object.assign(item,{kind,name:'',url:'',login:'',success:'',end:'',steps:[{type:'text',value:'签到'}],times:['08:30']})
         if(services.includes(kind)){
           const {name,url}=state.sites[kind]
-          Object.assign(item,{kind,name,url,login:'',success:'',end:'',steps:[],times:['08:30'],source:'browser',enabled:false})
+          Object.assign(item,{kind,name,url,login:'',success:'',end:'',steps:[],times:['08:30'],enabled:false})
         }
         editor(item);break
       }
@@ -510,7 +612,7 @@ document.addEventListener('click',async e=>{
       case 'toggle':
         if(!t.enabled && t.end && t.end<t.plan.day)throw Error('截止日期已过，请编辑任务')
         if(!t.enabled&&!confirm('启用「'+t.name+'」？若今天的执行时间已过，将立即补跑一次。请确认目标网站允许自动操作。'+
-          (refreshesToken(t)?'\n'+tokenWarning+'确认接受此风险并启用？':service(t)?'\n请先暂停旧 DCI 的同站任务，确认办公电脑仍可正常访问。':'')))break
+          (refreshesToken(t)?'\n'+tokenWarning+'确认接受此风险并启用？':service(t)?'\n请暂停同站的旧任务，确认办公电脑仍可正常访问。':'')))break
         await api('toggle',{id,enabled:!t.enabled,dciConsent:!t.enabled&&refreshesToken(t)});await refresh();break
       case 'addStep':case 'removeStep':case 'moveUp':case 'moveDown':{
         readDraft()
@@ -526,6 +628,7 @@ document.addEventListener('click',async e=>{
         else draft.times.splice(i,1)
         renderTimes();break
       case 'close':await closeModal();break
+      case 'saveLogin':await closeModal(true);break
       case 'run':
         if(confirm((t.last?.status==='unknown' && t.last.day===t.plan.day?'上次结果不明，请先确认未打卡。':'')+'立即执行「'+t.name+'」？将实际提交，忽略暂停、星期和随机延迟设置。'+
           (refreshesToken(t)?'\n'+tokenWarning+'确认接受此风险并执行？':'')))await run(t,false)

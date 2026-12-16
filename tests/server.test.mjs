@@ -16,7 +16,7 @@ const task={
 
 // No external network calls. The HTTP API listens only on an ephemeral loopback port.
 // Freeze the wall clock, leaving Node's HTTP and interval implementations untouched.
-async function fixture(t,deliverBark) {
+async function fixture(t,deliverBark,deliverHook) {
   t.mock.timers.enable({apis:['Date'],now})
   const dir=mkdtempSync(join(tmpdir(),'punchy-api-'))
   const db=join(dir,'db.json')
@@ -34,7 +34,7 @@ async function fixture(t,deliverBark) {
   }
   let url,app
   async function start(){
-    app=createApp(dir,engine,deliverBark)
+    app=createApp(dir,engine,deliverBark,{deliverHook})
     app.server.listen(0,'127.0.0.1')
     await once(app.server,'listening')
     url='http://127.0.0.1:'+app.server.address().port
@@ -308,44 +308,58 @@ test('LAN access settings persist separately, reject invalid input atomically an
   assert.equal((await api('state')).access.automatic,true)
 })
 
-test('Bark event subscriptions are independent; link stays secret, persists, and can be removed',async t=>{
+const dayMs=86400000
+const barkUrl='https://bark.example.test/TestDeviceKey1234567'
+const hookUrl='https://hook.example.test/private-token'
+
+async function withNotifications(t,{events=['success','failed','login'],notify='all',zone='Asia/Shanghai'}={}) {
+  const bark=[],hooks=[]
+  const deliver=queue=>async (url,payload)=>{queue.push({url,...payload});return true}
+  const f=await fixture(t,deliver(bark),deliver(hooks))
+  await f.api('bark',{events,url:barkUrl})
+  await f.api('settings',{zone,notify,hook:hookUrl})
+  return {...f,bark,hooks}
+}
+
+test('Bark subscriptions filter each daily summary independently, stay private and can be cleared',async t=>{
   const messages=[]
-  const f=await fixture(t,async (url,body)=>{messages.push({url,body});return true})
+  const f=await fixture(t,async (url,payload)=>{messages.push({url,...payload});return true})
   const {api}=f
-  const url='https://api.day.app/TestDeviceKey1234567'
   assert.deepEqual((await api('state')).bark,{hasUrl:false,events:[],notice:null})
   await api('bark',{events:['failed']},400)
-  await api('bark',{events:['invalid'],url},400)
-  await api('bark',{events:['login'],url})
-  await api('settings',{zone:'UTC',notify:'off'})
+  await api('bark',{events:['invalid'],url:barkUrl},400)
+  await api('bark',{events:['login'],url:barkUrl})
   await f.restart()
   assert.equal(JSON.stringify(await api('state')).includes('TestDeviceKey'),false)
-  const {id}=await api('save',task)
+  const {id}=await api('save',{...task,times:['08:00']})
   let outcome='login'
   f.engine.run=async()=>({status:outcome,message:'test result'})
   await api('run',{id,dry:true})
-  outcome='failed'
-  await api('run',{id})
   assert.equal(messages.length,0)
-  outcome='login'
-  await api('run',{id})
+  await f.tick()
   assert.equal(messages.length,1)
-  assert.match(messages[0].body.title,/登录/)
-  assert.ok(messages[0].body.body.includes(task.name))
+  assert.match(messages[0].title,/汇总/)
+  assert.ok(messages[0].body.includes(task.name))
   await api('bark',{events:['failed'],url:''})
-  await api('run',{id})
+  t.mock.timers.setTime(now+dayMs)
+  await f.tick()
   assert.equal(messages.length,1)
   outcome='unknown'
-  await api('run',{id})
+  t.mock.timers.setTime(now+2*dayMs)
+  await f.tick()
   assert.equal(messages.length,2)
   await api('bark',{events:['success']})
   outcome='already'
-  await api('run',{id})
+  t.mock.timers.setTime(now+3*dayMs)
+  await f.tick()
   assert.equal(messages.length,3)
   await api('bark',{events:[]})
+  t.mock.timers.setTime(now+4*dayMs)
+  await f.tick()
+  assert.equal(messages.length,3)
   await api('bark/test')
   assert.equal(messages.length,4)
-  assert.ok(messages.every(m=>m.url===url))
+  assert.ok(messages.every(m=>m.url===barkUrl))
   assert.equal((await api('state')).bark.notice.ok,true)
   await api('bark',{clear:true,events:['success']})
   assert.equal((await api('state')).bark.hasUrl,false)
@@ -353,17 +367,220 @@ test('Bark event subscriptions are independent; link stays secret, persists, and
   assert.equal(readFileSync(f.db,'utf8').includes('TestDeviceKey'),false)
 })
 
-test('a failed Bark delivery never changes scheduled success or repeats the check-in',async t=>{
-  let calls=0
-  const f=await fixture(t,async()=>{calls++;throw new Error('secret')})
-  await f.api('bark',{url:'https://api.day.app/FixtureKey123456789',events:['success']})
+test('one daily digest waits through separate jittered schedules but not unused retries',async t=>{
+  const f=await withNotifications(t)
+  const {api,bark,hooks}=f
+  await api('save',{...task,name:'早班',times:['10:00','17:00'],jitter:15})
+  const late=await api('save',{...task,name:'午班',times:['14:00','20:00'],jitter:30})
+  for(const extra of [{enabled:false},{days:[6,7]},{end:'2026-12-15'},{start:'2026-12-18'}]){
+    await api('save',{...task,...extra,name:'未排班'})
+  }
+  await f.tick()
+  const state=await api('state')
+  assert.partialDeepStrictEqual(state.digest,{day:'2026-12-16',total:2,finished:1,sent:false})
+  assert.equal(bark.length+hooks.length,0)
+  const time=state.tasks.find(x=>x.id===late.id).plan.actualTimes[0]
+  const due=Date.parse('2026-12-16T'+time+':00+08:00')
+  await f.restart()
+  t.mock.timers.setTime(due-60000)
+  await f.tick()
+  assert.equal(bark.length+hooks.length,0)
+  t.mock.timers.setTime(due)
+  await f.tick()
+  assert.equal(bark.length,1)
+  assert.equal(hooks.length,1)
+  assert.equal(hooks[0].status,'summary')
+  assert.equal(hooks[0].url,hookUrl)
+  for(const message of [bark[0],hooks[0]]){
+    assert.match(message.title,/汇总/)
+    assert.match(message.body,/早班/)
+    assert.match(message.body,/午班/)
+    assert.doesNotMatch(message.body,/未排班|TestDeviceKey|private-token/)
+  }
+  await f.restart()
+  t.mock.timers.setTime(Date.parse('2026-12-16T21:00:00+08:00'))
+  await f.tick()
+  assert.partialDeepStrictEqual((await api('state')).digest,{total:2,finished:2,sent:true})
+  assert.equal(f.runs.length,2)
+  assert.equal(bark.length,1)
+  assert.equal(hooks.length,1)
+})
+
+test('retries contribute only final outcomes, with independent Bark and webhook filters',async t=>{
+  const f=await withNotifications(t,{events:['success','login'],notify:'error'})
+  const {api,bark,hooks}=f
+  const outcomes={
+    '重试恢复':['failed','already'],
+    '登录过期':['login','login'],
+    '网络故障':['failed','failed'],
+    '结果不明':['unknown']
+  }
+  for(const name of Object.keys(outcomes))await api('save',{...task,name})
+  f.engine.run=async item=>{
+    const queue=outcomes[item.name],status=queue.shift()
+    return {status,message:queue.length?'临时失败':'最终原因-'+status}
+  }
+  for(let i=0;i<4;i++)await f.tick()
+  assert.deepEqual(outcomes['结果不明'],[])
+  assert.partialDeepStrictEqual((await api('state')).digest,{total:4,finished:1,sent:false})
+  assert.equal(bark.length+hooks.length,0)
+  await f.restart()
+  t.mock.timers.setTime(Date.parse('2026-12-16T18:00:00+08:00'))
+  await f.tick()
+  await f.tick()
+  assert.equal(bark.length+hooks.length,0)
+  await f.tick()
+  assert.equal(bark.length,1)
+  assert.equal(hooks.length,1)
+  assert.match(bark[0].body,/重试恢复/)
+  assert.match(bark[0].body,/登录过期/)
+  assert.match(bark[0].body,/最终原因-login/)
+  assert.doesNotMatch(bark[0].body,/网络故障|结果不明|临时失败/)
+  for(const name of ['登录过期','网络故障','结果不明'])assert.equal(hooks[0].body.split(name).length,2)
+  assert.match(hooks[0].body,/最终原因-failed/)
+  assert.doesNotMatch(hooks[0].body,/重试恢复|临时失败/)
+  assert.equal((await api('state')).history.length,7)
+})
+
+test('only scheduled manual results join the digest; checks and test pushes do not close the day',async t=>{
+  const f=await withNotifications(t,{notify:'error'})
+  const {api,bark,hooks}=f
+  const paused=await api('save',{...task,name:'暂停试跑',enabled:false})
+  await api('run',paused)
+  await f.tick()
+  assert.equal(bark.length+hooks.length,0)
+  const manual=await api('save',{...task,name:'提前完成',times:['15:00']})
+  const automatic=await api('save',{...task,name:'定时完成'})
+  await api('run',manual)
+  await api('run',{...automatic,dry:true})
+  assert.equal(bark.length+hooks.length,0)
+  await api('test')
+  await api('bark/test')
+  assert.equal(hooks.length,1)
+  assert.equal(hooks[0].status,'test')
+  assert.equal(bark.length,1)
+  await f.tick()
+  assert.equal(hooks.length,1)
+  assert.equal(bark.length,2)
+  assert.match(bark[1].body,/提前完成/)
+  assert.match(bark[1].body,/定时完成/)
+  assert.doesNotMatch(bark[1].body,/暂停试跑/)
+  assert.partialDeepStrictEqual((await api('state')).digest,{total:2,finished:2,sent:true})
+})
+
+test('pausing and deleting remaining tasks release an unfinished daily digest',async t=>{
+  const f=await withNotifications(t)
+  const {api,bark,hooks}=f
+  await api('save',{...task,name:'已执行'})
+  const pause=await api('save',{...task,name:'将暂停',times:['16:00']})
+  const remove=await api('save',{...task,name:'将删除',times:['17:00']})
+  await f.tick()
+  await api('toggle',{id:pause.id,enabled:false})
+  await f.tick()
+  assert.equal(bark.length+hooks.length,0)
+  await api('delete',remove)
+  await f.tick()
+  assert.equal(bark.length,1)
+  assert.equal(hooks.length,1)
+  assert.match(bark[0].body,/已执行/)
+  assert.doesNotMatch(bark[0].body,/将暂停|将删除/)
+  await api('toggle',{id:pause.id,enabled:true})
+  t.mock.timers.setTime(Date.parse('2026-12-16T16:00:00+08:00'))
+  await f.tick()
+  assert.equal(f.runs.length,2)
+  assert.equal(bark.length,1)
+  assert.equal(hooks.length,1)
+})
+
+test('a failed summary delivery never changes scheduled success or retries the batch after restart',async t=>{
+  let calls=0,hookCalls=0
+  const f=await fixture(t,async()=>{calls++;throw new Error('secret')},async()=>{hookCalls++;return false})
+  await f.api('bark',{url:barkUrl,events:['success']})
+  await f.api('settings',{zone:'Asia/Shanghai',notify:'all',hook:hookUrl})
   await f.api('save',task)
   await f.tick()
+  await f.restart()
   await f.tick()
   assert.equal(calls,1)
+  assert.equal(hookCalls,1)
+  assert.equal(f.runs.length,1)
   const state=await f.api('state')
   assert.equal(state.bark.notice.ok,false)
   assert.equal(state.history[0].status,'success')
-  assert.equal(state.notice,null)
+  assert.equal(state.notice.ok,false)
   assert.equal(JSON.stringify(state).includes('secret'),false)
+})
+
+test('upgrade without a digest ledger combines legacy results and an interrupted execution once',async t=>{
+  const f=await withNotifications(t)
+  const complete=await f.api('save',{...task,name:'升级前完成'})
+  const interrupted=await f.api('save',{...task,name:'升级时中断'})
+  await f.restart(data=>{
+    delete data.reports
+    const last={trigger:'auto',at:now,day:'2026-12-16',time:'13:20',zone:'Asia/Shanghai'}
+    data.tasks.find(x=>x.id===complete.id).last={...last,status:'success',message:'OK'}
+    data.tasks.find(x=>x.id===interrupted.id).last={...last,status:'running'}
+  })
+  await f.tick()
+  await f.restart()
+  await f.tick()
+  assert.equal(f.runs.length,0)
+  assert.equal(f.bark.length,1)
+  assert.equal(f.hooks.length,1)
+  assert.match(f.bark[0].body,/升级前完成/)
+  assert.match(f.bark[0].body,/升级时中断/)
+  assert.equal((await f.api('state')).history[0].status,'unknown')
+})
+
+test('a UTC retry after Beijing midnight still closes its original Beijing digest',async t=>{
+  const f=await withNotifications(t,{zone:'UTC'})
+  await f.api('save',{...task,name:'跨日重试',times:['05:00','18:00']})
+  await f.api('save',{...task,name:'正常执行',times:['07:00']})
+  let first=true
+  f.engine.run=async()=>{
+    const status=first?'failed':'success'
+    first=false
+    return {status,message:'test'}
+  }
+  await f.tick()
+  t.mock.timers.setTime(Date.parse('2026-12-16T07:00:00Z'))
+  await f.tick()
+  await f.restart()
+  t.mock.timers.setTime(Date.parse('2026-12-16T16:30:00Z'))
+  await f.tick()
+  assert.equal(f.bark.length+f.hooks.length,0)
+  assert.partialDeepStrictEqual((await f.api('state')).digest,{day:'2026-12-17',finished:0,sent:false})
+  t.mock.timers.setTime(Date.parse('2026-12-16T18:00:00Z'))
+  await f.tick()
+  assert.equal(f.bark.length,1)
+  assert.match(f.bark[0].body,/2026-12-16/)
+  assert.match(f.bark[0].body,/跨日重试/)
+  assert.match(f.bark[0].body,/正常执行/)
+  t.mock.timers.setTime(Date.parse('2026-12-17T07:00:00Z'))
+  await f.tick()
+  await f.tick()
+  assert.equal(f.bark.length,2)
+  assert.match(f.bark[1].body,/2026-12-17/)
+})
+
+test('summary reservation survives concurrent ticks while the provider has not yet responded',async t=>{
+  const started=Promise.withResolvers(),finish=Promise.withResolvers()
+  let calls=0
+  const f=await fixture(t,async()=>{calls++;started.resolve();await finish.promise;return true})
+  await f.api('bark',{url:barkUrl,events:['success']})
+  await f.api('save',task)
+  const delivering=f.tick()
+  try{
+    await Promise.race([started.promise,delivering])
+    assert.equal(calls,1)
+    assert.ok(JSON.parse(readFileSync(f.db,'utf8')).reports.processed.includes('2026-12-16'))
+    await f.tick()
+  }finally{
+    finish.resolve()
+    await delivering
+  }
+  await f.restart()
+  await f.tick()
+  assert.equal(calls,1)
+  assert.equal(f.runs.length,1)
 })

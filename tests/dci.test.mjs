@@ -2,10 +2,10 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
-import {existsSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs'
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {readDci,runAliDci} from '../dci.mjs'
+import {readDci,runAliDci,readCredential} from '../dci.mjs'
 import {createApp} from '../server.mjs'
 import {Engine} from '../engine.mjs'
 import {sites} from '../sites.mjs'
@@ -121,23 +121,28 @@ test('batch API is idempotent, protects session sources and never returns linked
     const state=await post('state')
     const tasks=state.tasks.filter(t=>t.kind!=='115')
     assert.equal(tasks.length,4)
-    assert.ok(tasks.every(t=>t.source==='browser'&&!t.enabled&&t.jitter===30&&!t.end&&t.plan.zone==='Asia/Shanghai'))
+    assert.ok(tasks.every(t=>!('source' in t)&&!t.enabled&&t.jitter===30&&!t.end&&t.plan.zone==='Asia/Shanghai'))
+    assert.ok(tasks.every(t=>t.hasCredential===(t.kind!=='iqiyi')))
+    const retired=tasks.find(t=>t.kind==='iqiyi')
+    for(const route of ['open','run','toggle'])await post(route,{id:retired.id,enabled:true},400)
     const v=tasks.find(t=>t.kind==='v2ex')
-    const linked={...v,source:'dci',url:'https://example.invalid',steps:[{type:'text',value:'test'}]}
+    const linked={...v,source:'browser',url:'https://example.invalid',steps:[{type:'text',value:'test'}]}
     await post('save',{...linked,enabled:true},400)
     await post('save',linked)
-    await post('save',{...linked,id:undefined},400)
-    await post('open',{id:v.id},400)
+    // A second task must not implicitly share another task's authorization.
+    const second=await post('save',{...linked,id:undefined,source:'dci'})
+    assert.equal(second.hasCredential,false)
+    await post('delete',{id:second.id})
     await post('run',{id:v.id,dry:true})
     assert.equal(runs[0].task.url,sites.v2ex.url)
     assert.deepEqual(runs[0].task.steps,[])
     assert.equal(runs[0].opt.dciState.cookies[0].value,'fake-cookie==')
     assert.equal(runs[0].opt.dciState.proxy.port,3128)
     await post('toggle',{id:v.id,enabled:true})
-    await post('save',v,400)
+    await post('open',{id:v.id},400)
     const a={...tasks.find(t=>t.kind==='aliyun'),source:'dci'}
     const {id}=a
-    await post('save',a,400)
+    await post('open',{id},400)
     await post('save',{...a,dciConsent:true})
     await post('toggle',{id,enabled:true},400)
     await post('run',{id},400)
@@ -147,7 +152,7 @@ test('batch API is idempotent, protects session sources and never returns linked
     assert.deepEqual(requests,['refresh','sign'])
     const rotated=join(dir,'profiles',id+'.aliyun-dci.json')
     assert.ok(existsSync(rotated))
-    await post('save',{...a,source:'browser'})
+    assert.equal((await post('save',{...a,source:'browser'})).hasCredential,true)
     await post('delete',{id})
     assert.ok(!existsSync(rotated))
     assert.deepEqual(before,readFileSync(file))
@@ -235,4 +240,161 @@ test('HTTP 403 is an access problem, not a prompt to sign in again',async t=>{
   assert.equal(result.status,'failed')
   assert.match(result.message,/403/)
   assert.ok(!existsSync(join(dir,'profiles','club.json')))
+})
+
+async function standalone(t){
+  const {dir}=fixture(t)
+  const calls=[],messages=[]
+  const dciPath=join(dir,'no-mount')
+  let app,base,viewer=''
+  const engine={
+    async run(task,opt){calls.push({task,opt});return {status:opt.dry?'ready':'success',message:'fixture'}},
+    async open(task,opt){calls.push({task,opt})},async close(opt){calls.push({opt})},async shutdown(){}
+  }
+  async function start(){
+    app=createApp(dir,engine,async(url,body)=>{messages.push(body);return true},{dciPath,
+      aliRequest:async(action,value)=>{
+        calls.push({action,value})
+        return action==='refresh'?{access_token:'fake-access',refresh_token:'fake-renewal'}:signed
+      }})
+    app.server.listen(0,'127.0.0.1')
+    await once(app.server,'listening')
+    base='http://127.0.0.1:'+app.server.address().port
+  }
+  await start()
+  t.after(async()=>{await app.stop()})
+  const post=async(path,body={},status=200)=>{
+    const res=await fetch(base+'/api/'+path,{method:'POST',headers:{'x-punchy':'1',origin:base,cookie:viewer,'content-type':'application/json'},body:JSON.stringify(body)})
+    if(res.headers.has('set-cookie'))viewer=res.headers.get('set-cookie').split(';')[0]
+    const obj=await res.json()
+    assert.equal(res.status,status,path+' '+(obj.error||''))
+    const secrets=/fake-|fixture-only|10\.42\.43\.44|never-available/
+    assert.doesNotMatch(JSON.stringify(obj),secrets)
+    assert.doesNotMatch(readFileSync(join(dir,'db.json'),'utf8'),secrets)
+    return obj
+  }
+  const find=async kind=>(await post('state')).tasks.find(t=>t.kind===kind)
+  return {dir,calls,messages,post,find,restart:async()=>{await app.stop();await start()}}
+}
+
+test('single-stack import stores only supported credentials, never signs or overwrites, supports independent re-login',async t=>{
+  const {dir,calls,post,find,restart}=await standalone(t)
+  await post('import',{},400)
+  await post('import',{IQIYI:doc.IQIYI},400)
+  await post('import',{...doc,V2EX:[{cookie:'id=fake-session',proxy:'http://invalid.example'}]},400)
+  assert.equal(await find('fnos'),undefined)
+  const first=await post('import',doc)
+  assert.deepEqual(first,{imported:['v2ex','fnos','aliyun'],skipped:[]})
+  assert.deepEqual(await post('import',doc),{imported:[],skipped:first.imported})
+  assert.equal((await post('add-sites')).added,1)
+  assert.equal((await find('iqiyi')).hasCredential,false)
+  assert.equal(calls.length,0)
+  const v=await find('v2ex')
+  assert.equal(v.enabled,false)
+  assert.equal(v.hasCredential,true)
+  const credfile=join(dir,'profiles',v.id+'.credential.json')
+  assert.equal(statSync(credfile).mode&0o777,0o600)
+  assert.equal(readCredential(dir,v.id,'v2ex').proxy.port,3128)
+  await restart()
+  await post('run',{id:v.id,dry:true})
+  assert.equal(calls[0].opt.dciState.cookies[0].value,'fake-cookie==')
+  for(const replace of [false,true]){
+    await post('open',{id:v.id})
+    const browser=calls.at(-1)
+    assert.equal(browser.task.source,'browser')
+    assert.equal(browser.opt.fresh,true)
+    assert.equal(browser.opt.dciState,undefined)
+    await post('close',{id:v.id,replace})
+    assert.equal(calls.at(-1).opt.discard,!replace)
+    assert.equal((await find('v2ex')).hasCredential,!replace)
+    assert.equal(existsSync(credfile),!replace)
+  }
+  writeFileSync(join(dir,'profiles',v.id+'.json'),'{"cookies":[]}')
+  assert.deepEqual((await post('import',doc)).imported,[])
+  const f=await find('fnos')
+  await post('delete',{id:f.id})
+  assert.equal(readCredential(dir,f.id,'fnos'),undefined)
+  await post('run',{id:v.id,dry:true})
+  assert.equal(calls.at(-1).opt.dciState,undefined)
+})
+
+test('Aliyun template accepts one write-only parameter, locks updates while running and requires consent to refresh',async t=>{
+  const {dir,calls,post,find,restart}=await standalone(t)
+  await post('add-sites')
+  const a=await find('aliyun')
+  assert.equal(a.hasCredential,false)
+  const id=a.id
+  await post('toggle',{id,enabled:true,dciConsent:true},400)
+  await post('run',{id,dciConsent:true},400)
+  await post('open',{id},400)
+  await post('save',{...a,refreshToken:seed},400)
+  await post('save',{...a,refreshToken:'bad',dciConsent:true},400)
+  const update={...a,refreshToken:seed,dciConsent:true}
+  assert.equal((await post('save',update)).hasCredential,true)
+  await post('save',{...update,id:undefined},400)
+  await restart()
+  assert.equal((await find('aliyun')).hasCredential,true)
+  assert.equal((await post('run',{id,dry:true})).status,'configured')
+  assert.equal(calls.length,0)
+  await post('toggle',{id,enabled:true},400)
+  await post('toggle',{id,enabled:true,dciConsent:true})
+  await post('save',{...update,refreshToken:'fake-alternate-token'},400)
+  await post('toggle',{id,enabled:false})
+  await post('save',{...a,refreshToken:''})
+  await post('run',{id},400)
+  await post('run',{id,dciConsent:true})
+  assert.deepEqual(calls.map(x=>x.action),['refresh','sign'])
+  assert.equal(calls[0].value,seed)
+  assert.equal(readCredential(dir,id,'aliyun'),seed)
+  await post('delete',{id})
+  assert.equal(readCredential(dir,id,'aliyun'),undefined)
+  assert.equal(existsSync(join(dir,'profiles',id+'.aliyun-dci.json')),false)
+})
+
+test('an active task never runs with credentials replaced between restarts',async t=>{
+  const {dir,calls,post,find}=await standalone(t)
+  await post('import',doc)
+  const {id}=await find('aliyun')
+  await post('toggle',{id,enabled:true,dciConsent:true})
+  const path=join(dir,'profiles',id+'.credential.json')
+  const record=JSON.parse(readFileSync(path,'utf8'))
+  record.value='fake-replaced-after-start'
+  writeFileSync(path,JSON.stringify(record))
+  await post('run',{id,dciConsent:true},400)
+  assert.equal(calls.length,0)
+  const changed=await find('aliyun')
+  assert.equal(changed.enabled,false)
+  assert.equal(changed.dciChanged,true)
+})
+
+test('legacy Aliyun browser profile is retained and cannot block one-time token migration',async t=>{
+  const {dir,post,find,restart,calls}=await standalone(t)
+  await post('add-sites')
+  const task=await find('aliyun')
+  mkdirSync(join(dir,'profiles'),{recursive:true})
+  const file=join(dir,'profiles',task.id+'.json')
+  writeFileSync(file,'{"cookies":[]}')
+  await restart()
+  const result=await post('import',{ALIYUN:doc.ALIYUN})
+  assert.deepEqual(result.imported,['aliyun'])
+  assert.equal(readFileSync(file,'utf8'),'{"cookies":[]}')
+  assert.equal((await find('aliyun')).hasCredential,true)
+  assert.equal(calls.length,0)
+})
+
+test('retired membership checks never resume or overwrite earlier browser login',async t=>{
+  const {dir}=fixture(t)
+  const task={id:'retired',kind:'iqiyi',url:sites.iqiyi.url,source:'browser'}
+  const file=join(dir,'profiles',task.id+'.json')
+  mkdirSync(join(dir,'profiles'),{recursive:true})
+  const original=JSON.stringify({cookies:[{name:'sid',value:'old-log-in',domain:'www.iqiyi.com',path:'/',secure:true,httpOnly:true,sameSite:'Lax'}],origins:[]})
+  writeFileSync(file,original)
+  let cookies
+  const engine=new Engine(dir,{resolve:async()=>undefined,setup:async context=>{
+    cookies=await context.cookies()
+    await context.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:'会员签到服务已下线'}))
+  }})
+  assert.equal((await engine.run(task,{dry:true})).status,'failed')
+  assert.deepEqual(cookies,[])
+  assert.equal(readFileSync(file,'utf8'),original)
 })

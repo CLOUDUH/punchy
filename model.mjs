@@ -51,9 +51,8 @@ export function validate(input, old, sites={}) {
   ensure(Array.isArray(input.days) && input.days.length && input.days.every(x=>Number.isInteger(x) && x>=1 && x<=7), '请至少选择一个星期')
   t.days = [...new Set(input.days)].sort()
   if(builtIn){
-    const source=input.source ?? old?.source ?? 'browser'
-    ensure(['browser','dci'].includes(source),'登录方式无效')
-    ensure(!old || source===old.source || (!old.enabled && !t.enabled),'切换登录方式前请先暂停任务')
+    // The template controls credentials. Never accept a source override from a client.
+    const source=old?.source ?? 'browser'
     return {...t,url:sites[t.kind].url,source,steps:[],scope:'',frame:'',login:'',success:''}
   }
   ensure(Array.isArray(input.steps) && input.steps.length && input.steps.length<=12, '请配置 1 至 12 个步骤')

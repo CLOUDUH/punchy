@@ -62,6 +62,13 @@ main.wrap{padding:32px 0 80px}
 .legend span:before{background:#249d7c}
 .legend span:nth-child(2):before{background:#ed9457}
 .legend span:nth-child(3):before{background:#8c9fa2}
+.digest{display:flex;align-items:center;gap:12px;padding:12px 18px;margin-top:14px;background:var(--paper);border-radius:12px;border:1px solid var(--line);font-size:13px;color:var(--muted)}
+.digest strong{color:var(--ink);font-size:14px}
+.digest .i{color:var(--green)}
+.digest progress{appearance:none;height:6px;border-radius:8px;background:#e8f1ef;border:0;flex:1;min-width:50px;overflow:hidden}
+.digest progress::-webkit-progress-bar{background:#e8f1ef}
+.digest progress::-webkit-progress-value{background:var(--green);border-radius:8px}
+.digest progress::-moz-progress-bar{background:var(--green);border-radius:8px}
 .heading{gap:14px;margin:0 0 20px}
 .hero~.heading{margin:34px 0 17px}
 .heading h1{margin-right:auto}
@@ -105,6 +112,7 @@ button.switch[aria-checked=true]{background:#07936c;justify-content:flex-end;pad
 .details>div>small{background:none;padding:0;line-height:1.6}
 .hint,.warning{background:#f1f8f6;padding:10px 14px;border-radius:8px;color:#346759}
 .task .hint,.task .warning{margin:0 0 17px}
+.retired p{margin:16px 0}
 .warning{color:#92471a;background:#fff4e7}
 .actions,footer,.tools{gap:10px}
 .actions{border-top:1px solid #e9efee;padding-top:16px}
@@ -162,14 +170,17 @@ dialog.picker{width:674px}
 .choices button{height:auto;min-height:86px;text-align:left;padding:14px;gap:12px;white-space:normal;justify-content:start}
 .choices small{display:block;margin-top:4px}
 .choices button>.i{margin-left:auto}
-.add-sites{display:flex;align-items:center;gap:15px;background:#f8fbfa;padding:16px 24px;border-top:1px solid var(--line)}
-.add-sites p{margin:0}
-.source-panel{margin-top:18px}
-.source-identity{display:flex;gap:13px;align-items:center}
-.source-identity small{display:block;overflow-wrap:anywhere}
-.source-panel code{overflow-wrap:anywhere}
-.source-panel .inline{line-height:1.6}
-.source-panel .inline input{flex:none}
+.add-sites{display:flex;align-items:center;justify-content:space-between;gap:14px;background:#f8fbfa;padding:16px 24px;border-top:1px solid var(--line);font-size:14px}
+.add-sites p,.template-info p{margin:3px 0 0}
+.add-sites button{min-width:150px}
+.template-info{margin-top:18px;display:flex;gap:13px;align-items:center}
+.template-info b{font-size:16px}
+#import input{height:auto;padding:10px 12px;cursor:pointer;overflow:hidden}
+#import input::file-selector-button{border:0;background:var(--mint);padding:7px 12px;border-radius:6px;color:var(--green);font-weight:550;cursor:pointer;margin-right:10px}
+.schedule{margin-top:18px;border-block:1px solid var(--line);padding:15px 0}
+.schedule summary{margin:0}
+.schedule[open] summary{margin-bottom:16px}
+.schedule summary small{margin-left:6px;font-size:13px;color:var(--muted)}
 .delay{background:#f2f8f6;border-radius:9px;margin-top:15px;padding:12px 15px}
 .delay label{flex-direction:row;justify-content:space-between;align-items:center;margin:0}
 .delay input{width:90px;height:36px}
@@ -224,6 +235,9 @@ dialog.viewer{width:min(1050px,96vw)}
   .stamp{font-size:12px}.stamp .i{width:14px}
   .score{gap:9px;font-size:13px;margin:12px 0 23px}.score span{font-size:21px}.score strong{font-size:38px}
   .legend{font-size:12px;gap:15px}.legend span{gap:5px}
+  .digest{gap:7px 9px;flex-wrap:wrap;padding:12px 14px}
+  .digest span{margin-left:auto}
+  .digest progress{width:100%;flex-basis:100%;margin-top:3px}
   h1{font-size:21px}h2{font-size:16px}
   .heading{flex-wrap:wrap;gap:12px}
   .hero~.heading{margin:23px 0 11px}
@@ -246,7 +260,11 @@ dialog.viewer{width:min(1050px,96vw)}
   .body,.choices{padding:5px 15px 15px}.choices{grid-template-columns:1fr;gap:8px;padding-top:15px}
   .choices button{min-height:64px;padding:10px 12px}
   .choices small{margin-top:1px}
-  .add-sites{display:grid;padding:14px 16px;gap:10px}
+  .add-sites{padding:14px 16px;gap:10px}
+  .add-sites button{min-width:109px;padding:0 8px;font-size:13px}
+  .add-sites .i{display:none}
+  .add-sites p{font-size:12px;line-height:1.5}
+  .schedule summary small{display:block;margin:7px 0 0 14px}
   .delay{padding:11px}
   .delay input{width:74px}
   .modalhead,footer{padding:12px 15px}

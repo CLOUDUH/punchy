@@ -315,11 +315,11 @@ export class Engine {
     this.setup = setup
     this.now = now
   }
-  async open(task,{automatic=false,dciState}={}) {
+  async open(task,{automatic=false,dciState,fresh=false}={}) {
     const builtin=Object.hasOwn(sites,task.kind)
     const site=builtin?sites[task.kind]:null
     ensure(!site || task.url===site.url,'内置站点地址不正确')
-    ensure(task.source!=='dci'||(automatic && builtin && dciState),'旧会话不可用于交互登录')
+    ensure(!['dci','stored'].includes(task.source)||(automatic && builtin && dciState),'旧会话不可用于交互登录')
     ensure(!this.browser && !this.proxy, '浏览器正在使用', 409)
     ensure(/^[a-zA-Z0-9_-]+$/.test(task.id), '无效的任务编号')
     ensure(task.kind !== '115' || task.url === url115,'115 活动地址不正确')
@@ -328,7 +328,7 @@ export class Engine {
     try {
       await mkdir(this.profiles,{recursive:true,mode:0o700})
       this.file = join(this.profiles, task.id+'.json')
-      const storageState = dciState ? {cookies:dciState.cookies,origins:[]} : await access(this.file).then(()=>this.file,e=>{
+      const storageState = dciState ? {cookies:dciState.cookies,origins:[]} : fresh ? undefined : await access(this.file).then(()=>this.file,e=>{
         if (e.code !== 'ENOENT') throw e
       })
       this.proxy = await browserProxy(this.resolve,task.kind==='v2ex'?dciState?.proxy:null)
@@ -349,7 +349,7 @@ export class Engine {
       const page = await this.context.newPage()
       const failure = await visit(page,site && !automatic?site.loginUrl:task.url,builtin)
       if (failure?.status === 'failed' && !builtin) throw new Error(failure.message)
-      this.save = !dciState && !(automatic && failure)
+      this.save = !dciState && !(automatic && (failure || fresh))
       return failure
     } catch (err) {
       await this.close().catch(()=>{})
@@ -363,14 +363,18 @@ export class Engine {
       const builtin=Object.hasOwn(sites,task.kind)
       const today = ()=>local(builtin || task.kind==='115' ? 'Asia/Shanghai' : task.zone || 'Asia/Shanghai',this.now()).day
       day ||= today()
-      outcome=await this.open(task,{automatic:true,dciState})
+      // Retired membership service: check the public page without resuming
+      // or overwriting a login profile left by a previous release.
+      const retired=task.kind==='iqiyi'
+      if(retired){dry=true;dciState=undefined}
+      outcome=await this.open(task,{automatic:true,dciState,fresh:retired})
       if(!outcome){
         const page=this.context.pages()[0]
         outcome=builtin ? await runners[task.kind](page,task,{dry,day,progress,today}) :
           await execute(page,task,dry,day,progress,today)
       }
       if(dciState && outcome.status==='login'){
-        outcome=result('login','DCI 会话未通过登录检查。请核对旧任务状态，或暂停后改用独立浏览器登录。')
+        outcome=result('login','登录已失效或需验证，请暂停任务后重新登录。')
       }
     } catch {
       outcome = progress.clicked ? unknown : result('failed','未完成页面检查，请检查网络、登录和操作规则')
@@ -411,9 +415,9 @@ export class Engine {
     if (type==='back') return page.goBack({ waitUntil:'domcontentloaded',timeout:20000 })
     ensure(false,'未知的浏览器操作')
   }
-  async close() {
+  async close({discard=false}={}) {
     try {
-      if (this.context && this.save) {
+      if (this.context && this.save && !discard) {
         const state = await this.context.storageState({indexedDB:true})
         await writeFile(this.file+'.tmp',JSON.stringify(state),{mode:0o600})
         await rename(this.file+'.tmp',this.file)

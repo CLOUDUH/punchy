@@ -5,6 +5,7 @@
 !server.mjs
 !lan.mjs
 !bark.mjs
+!digest.mjs
 !engine.mjs
 !sites.mjs
 !aliyun.mjs

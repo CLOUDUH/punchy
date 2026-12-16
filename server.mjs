@@ -2,24 +2,21 @@ import {createServer} from 'node:http'
 import {readFileSync,writeFileSync,rmSync,mkdirSync,existsSync,renameSync} from 'node:fs'
 import {randomBytes,createHash} from 'node:crypto'
 import {lanPolicy,parseRanges} from './lan.mjs'
-import {normalizeBark,sendBark,classifyBark} from './bark.mjs'
+import {normalizeBark,sendBark} from './bark.mjs'
+import {report,trackExecution,collectReports,formatReport} from './digest.mjs'
 import {join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {sites} from './sites.mjs'
-import {readDci,runAliDci} from './dci.mjs'
+import {readDci,parseDci,readCredential,writeCredential,clearCredential,runAliDci} from './dci.mjs'
 import {Engine,postJSON} from './engine.mjs'
 import {Problem,ensure,clean,webUrl,preset,validate,plan,local,effectiveZone,defaultJitter} from './model.mjs'
 
 const token=()=>randomBytes(24).toString('hex')
-const labels={success:'已完成',already:'已打卡',login:'需要登录',failed:'执行失败',unknown:'请人工核对'}
 const staticTypes={'/':'text/html','/app.js':'text/javascript','/style.css':'text/css','/icon.svg':'image/svg+xml','/hills.svg':'image/svg+xml'}
 
-export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest}={}) {
+export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPath,aliRequest,deliverHook=postJSON}={}) {
   // Do not re-read an entire mounted configuration on every dashboard poll.
   const dci=readDci(dciPath)
-  function confirmRefresh(task,body){
-    if(task.kind==='aliyun' && task.source==='dci') ensure(body.dciConsent===true,'请先暂停原 DCI 阿里云盘任务，确认授权刷新可能影响原登录')
-  }
   mkdirSync(dir,{recursive:true,mode:0o700})
   const file=join(dir,'db.json')
   const fresh=!existsSync(file)
@@ -28,12 +25,90 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     tasks:local('Asia/Shanghai').day<='2027-02-19'?[preset()]:[],history:[]
   } : JSON.parse(readFileSync(file,'utf8'))
   data.ranges ??= []
+  data.reports ??= {pending:[],processed:[]}
   data.dciBindings ??= {}
-  const binding=t=>dci[t.kind] && createHash('sha256').update(JSON.stringify(dci[t.kind])).digest('hex')
+  const linked=t=>t.source==='dci'||t.source==='stored'
+  const credential=t=>t.source==='stored'?readCredential(dir,t.id,t.kind):
+    t.source==='dci'?dci[t.kind]:undefined
+  const fingerprint=value=>value && createHash('sha256').update(JSON.stringify(value)).digest('hex')
+  function pauseChanged(t,value){
+    if(!t.enabled || (!linked(t) && t.kind!=='aliyun'))return false
+    if(value && data.dciBindings[t.id]===fingerprint(value))return false
+    t.enabled=false
+    t.dciChanged=true
+    delete data.dciBindings[t.id]
+    return true
+  }
   function bindSession(t){
-    if(t.source==='dci' && t.enabled) data.dciBindings[t.id]=binding(t)
+    if(linked(t) && t.enabled) data.dciBindings[t.id]=fingerprint(credential(t))
     else delete data.dciBindings[t.id]
     delete t.dciChanged
+  }
+  function publicTask(t){
+    const {source,...task}=t
+    return {...task,hasCredential:!!credential(t),plan:plan(t,data.settings)}
+  }
+  function confirmRefresh(t,body){
+    ensure(t.kind!=='iqiyi','爱奇艺原会员签到已下线，仅可检查入口')
+    if(t.kind==='aliyun'){
+      ensure(credential(t),'请先导入配置或在任务中填写阿里云盘刷新令牌')
+      ensure(body.dciConsent===true,'请先暂停原阿里云盘任务，确认刷新授权可能影响原登录')
+    }
+    if(linked(t))ensure(credential(t),'登录信息不可用，请先重新登录或导入配置')
+  }
+  function useExisting(item){
+    if(item.kind!=='iqiyi' && dci[item.kind] && !data.tasks.some(t=>t.kind===item.kind)){
+      item.source='dci'
+    }
+    return item
+  }
+  function templateTask(kind){
+    return validate({...preset(),kind,name:sites[kind].name,end:'',times:['08:30']},null,sites)
+  }
+  function importSessions(body){
+    ensure(!busy,'任务正在使用中，请稍后再导入',409)
+    const parsed=parseDci(body)
+    const kinds=['v2ex','fnos','aliyun'].filter(k=>parsed[k])
+    ensure(kinds.length,'未识别到可用的 V2EX、飞牛社区或阿里云盘记录')
+    ensure(!parsed.v2ex?.badProxy,'V2EX 代理格式不支持，请核对原配置。仅支持无认证的内网 HTTP 代理，未导入或改为直连。')
+    const skipped=[],changes=[]
+    for(const kind of kinds){
+      const existing=data.tasks.filter(t=>t.kind===kind)
+      const old=existing[0]
+      // An obsolete Aliyun browser profile may exist even after a guest check.
+      // Keep that file for rollback, but do not let it block the token template.
+      const activeProfile=old && kind!=='aliyun' && old.source==='browser' &&
+        existsSync(join(dir,'profiles',old.id+'.json'))
+      if(old && (existing.length>1 || old.enabled || credential(old) || activeProfile)){
+        skipped.push(kind)
+        continue
+      }
+      const task=old?{...old}:templateTask(kind)
+      task.source='stored'
+      delete task.dciChanged
+      changes.push({task,old})
+    }
+    ensure(data.tasks.length+changes.filter(c=>!c.old).length<=100,'剩余任务名额不足')
+    const previous=data.tasks
+    const written=[]
+    try {
+      const updated=[...previous]
+      for(const {task,old} of changes){
+        writeCredential(dir,task.id,task.kind,parsed[task.kind])
+        written.push(task)
+        if(old)updated[previous.indexOf(old)]=task
+        else updated.push(task)
+      }
+      data.tasks=updated
+      save()
+    } catch(e) {
+      data.tasks=previous
+      for(const task of written){
+        rmSync(join(dir,'profiles',task.id+'.credential.json'),{force:true})
+      }
+      throw e
+    }
+    return {imported:written.map(t=>t.kind),skipped}
   }
   let allowed=lanPolicy(data.ranges)
   data.bark ??= {url:'',events:[],notice:null}
@@ -49,14 +124,16 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   for(const t of data.tasks) {
     t.jitter ??= defaultJitter
     // Never start an unattended run on a substituted or missing account.
-    if(t.enabled && t.source==='dci' && (!dci[t.kind] || data.dciBindings[t.id]!==binding(t))){
+    if(t.kind==='iqiyi'){
       t.enabled=false
-      t.dciChanged=true
+      t.source='browser'
       delete data.dciBindings[t.id]
     }
+    pauseChanged(t,credential(t))
     if(t.last?.status==='running') {
       Object.assign(t.last,{status:'unknown',message:'上次执行中断，请在目标网站核对后再运行'})
       record(t,t.last)
+      trackExecution(data,t,t.last)
     }
   }
   // One-way upgrade from the old administrator database.
@@ -69,7 +146,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   }
   async function notify(title,body,status) {
     const {hook}=data.settings
-    ensure(hook && await postJSON(hook,{title,body,status}),'通知服务未返回成功状态')
+    ensure(hook && await deliverHook(hook,{title,body,status}),'通知服务未返回成功状态')
   }
   async function pushBark(title,body) {
     const channel=data.bark
@@ -82,19 +159,37 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     }
     return ok
   }
-  async function announce(t,entry) {
-    const {status}=entry
-    const title='Punchy · '+labels[status]
-    const body=t.name+' · '+entry.day+' '+entry.time+'\n'+entry.message
-    const jobs=[]
-    if(data.settings.notify==='all' || (data.settings.notify==='error' && !['already','success'].includes(status))) {
-      jobs.push(notify(title,body,status).then(()=>persistNotice(true),()=>persistNotice(false)))
+  async function flushReports() {
+    if(!data.reports.pending.length)return
+    const count=data.reports.pending.length
+    const batches=collectReports(data)
+    if(data.reports.pending.length===count)return
+    save()
+    for(const batch of batches){
+      const jobs=[]
+      const {notify:mode,hook}=data.settings
+      if(hook && mode!=='off'){
+        const payload=formatReport(batch,mode==='all'?['success','failed','login']:['failed','login'])
+        if(payload){
+          const persist=ok=>{if(data.settings.hook===hook)persistNotice(ok)}
+          jobs.push(notify(payload.title,payload.body,payload.status).then(()=>persist(true),()=>persist(false)))
+        }
+      }
+      if(data.bark.url){
+        const payload=formatReport(batch,data.bark.events)
+        if(payload)jobs.push(pushBark(payload.title,payload.body))
+      }
+      await Promise.all(jobs)
     }
-    if(data.bark.url && data.bark.events.includes(classifyBark(status))) jobs.push(pushBark(title,body))
-    await Promise.all(jobs)
   }
   async function execute(t,trigger) {
     ensure(!busy && !stopping,'浏览器正在使用，请稍后再试',409)
+    const creds=credential(t)
+    if(pauseChanged(t,creds)){
+      save()
+      if(trigger==='auto')return
+      throw new Problem('登录信息已变化，已自动暂停，请核对后再试')
+    }
     const p=plan(t,data.settings)
     const dry=trigger==='dry'
     if(!dry) {
@@ -104,14 +199,13 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     busy={id:t.id,mode:trigger}
     const entry={trigger,at:Date.now(),...local(p.zone),zone:p.zone,status:'running'}
     try {
-      if(!dry){ t.last=entry;save() }
+      if(!dry){ t.last=entry;trackExecution(data,t,entry);save() }
       let result
       try {
-        const linked=t.source==='dci'
-        const creds=linked?dci[t.kind]:undefined
-        if(linked && !creds)result={status:'login',message:'未找到可用的 DCI 挂载。请检查只读文件并重启，或改用独立浏览器。'}
-        else if(linked && t.kind==='v2ex' && creds.badProxy)result={status:'failed',message:'原代理设置不兼容，仅支持无认证的内网 HTTP 代理。未改为直连。'}
-        else if(linked && t.kind==='aliyun'){
+        if(t.kind==='aliyun' && !creds)result={status:'login',message:'未保存阿里云盘刷新令牌，请在编辑任务中填写或导入原配置。'}
+        else if(linked(t) && !creds)result={status:'login',message:'登录信息不可用，请重新登录或导入原配置。'}
+        else if(t.kind==='v2ex' && creds?.badProxy)result={status:'failed',message:'原代理设置不兼容，仅支持无认证的内网 HTTP 代理。未改为直连。'}
+        else if(t.kind==='aliyun'){
           result=await runAliDci(dir,creds,{id:t.id,day:p.day,dry,today:()=>local(p.zone).day},aliRequest)
         }else result=await engine.run({...t,zone:p.zone},{day:p.day,dry,dciState:creds})
       }
@@ -119,15 +213,25 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       Object.assign(entry,{status:result.status,message:result.message})
       record(t,entry)
       save()
-      if(!dry) await announce(t,entry)
+      if(!dry) await flushReports()
       return entry
     } finally {busy=null}
   }
-  async function release() {
+  async function release(replace=false) {
     if(!live) return
     const session=live
     live=null
-    try { await session.chain; await engine.close() }
+    try {
+      await session.chain
+      const t=session.replaceTask
+      await engine.close({discard:!!t&&!replace})
+      if(t && replace){
+        t.source='browser'
+        bindSession(t)
+        save()
+        clearCredential(dir,t.id)
+      }
+    }
     finally {busy=null}
   }
   async function tick() {
@@ -137,6 +241,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     if(busy) return
     const t=data.tasks.find(x=>plan(x,data.settings).due)
     if(t) await execute(t,'auto')
+    else await flushReports()
   }
   const timer=setInterval(()=>tick().catch(()=>console.error('调度异常，请检查数据卷和浏览器')),10000)
   timer.unref()
@@ -158,8 +263,9 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         return send(readFileSync(new URL('./public'+(path==='/'?'/index.html':path),import.meta.url)),200,staticTypes[path]+'; charset=utf-8')
       }
       ensure(req.headers['x-punchy']==='1' && req.method==='POST' && req.headers['content-type']==='application/json','无效请求',403)
+      const limit=path==='/api/import'?256*1024:65536
       let size=0,buf=[]
-      for await(const b of req){size+=b.length;ensure(size<=65536,'请求太大',413);buf.push(b)}
+      for await(const b of req){size+=b.length;ensure(size<=limit,'请求太大',413);buf.push(b)}
       let body
       try {body=JSON.parse(Buffer.concat(buf).toString())} catch {}
       ensure(body && typeof body==='object','无效请求')
@@ -170,8 +276,9 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       if(path==='/api/state'){
         const {hook,...settings}=data.settings
         const {url,events,notice}=data.bark
-        return send({sites,dci:Object.keys(dci),access:allowed.describe(req),bark:{hasUrl:!!url,events,notice},settings:{...settings,hasHook:!!hook},notice:data.notice,
-          tasks:data.tasks.map(t=>({...t,plan:plan(t,settings)})),history:data.history,
+        const {rows,...digest}=report(data)
+        return send({sites,digest,access:allowed.describe(req),bark:{hasUrl:!!url,events,notice},settings:{...settings,hasHook:!!hook},notice:data.notice,
+          tasks:data.tasks.map(publicTask),history:data.history,
           now:local(settings.zone),busy,own,template:preset()})
       }
       if(path==='/api/access'){
@@ -217,9 +324,10 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         catch {persistNotice(false);throw new Problem('发送失败，请检查已保存的公网 HTTPS 通知地址和响应状态')}
         return send({ok:true})
       }
+      if(path==='/api/import')return send(importSessions(body))
       if(path==='/api/add-sites'){
         const added=Object.entries(sites).filter(([kind])=>!data.tasks.some(t=>t.kind===kind))
-          .map(([kind,site])=>validate({...preset(),kind,name:site.name,end:'',times:['08:30']},null,sites))
+          .map(([kind])=>useExisting(templateTask(kind)))
         ensure(added.length+data.tasks.length<=100,'剩余任务名额不足')
         data.tasks.push(...added)
         save();return send({added:added.length})
@@ -229,19 +337,28 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         ensure(!body.id || t,'任务不存在')
         ensure(t || data.tasks.length<100,'最多保存 100 个任务')
         ensure(!t || busy?.id!==t.id,'任务正在使用中')
+        if(t && pauseChanged(t,credential(t))){
+          save()
+          throw new Problem('登录信息已变化，已自动暂停，请核对后再试')
+        }
         const item=validate(body,t,sites)
         if(Object.hasOwn(sites,item.kind)) {
-          ensure(t || !item.enabled,'内置任务首次保存时需保持暂停')
-          if(item.source==='dci') {
-            ensure(dci[item.kind],'未找到该站点的有效 DCI 配置')
-            ensure(!data.tasks.some(o=>o.id!==item.id && o.source==='dci' && o.kind===item.kind),'该站点已有 DCI 任务，请编辑现有任务')
-            confirmRefresh(item,body)
+          ensure(!item.enabled || t?.enabled,'请先保存暂停的任务，再从看板启用')
+          if(!t)useExisting(item)
+          if(item.kind==='aliyun' && body.refreshToken){
+            ensure(!item.enabled && !t?.enabled,'请先暂停任务再更新授权')
+            ensure(body.dciConsent===true,'请确认阿里云盘令牌的使用风险')
+            const value=parseDci({ALIYUN:[{refresh_token:body.refreshToken}]}).aliyun
+            ensure(value,'阿里云盘刷新令牌格式不正确')
+            ensure(!data.tasks.some(o=>o.kind==='aliyun' && o.id!==item.id && credential(o)===value),'已存在相同授权的阿里云盘任务')
+            writeCredential(dir,item.id,item.kind,value)
+            item.source='stored'
           }
         }
         if(t) Object.assign(t,item)
         else data.tasks.push(item)
         bindSession(t||item)
-        save();return send({id:item.id})
+        save();return send({id:item.id,hasCredential:!!credential(item)})
       }
       ensure(t,'找不到任务',404)
       if(path==='/api/run'){
@@ -249,20 +366,22 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         return send(await execute(t,body.dry?'dry':'manual'))
       }
       if(path==='/api/open') {
-        ensure(t.source!=='dci','旧会话不允许打开交互登录窗口')
+        ensure(!['aliyun','iqiyi'].includes(t.kind),'此模板无需打开浏览器')
+        ensure(!linked(t)||!t.enabled,'请先暂停任务再重新登录')
         ensure(!busy && !stopping,'浏览器正在使用',409)
         busy={id:t.id,mode:'open'}
         try {
-          await engine.open({...t,zone:effectiveZone(t,data.settings)})
+          // Re-login always starts clean. Imported cookies are never exposed in an interactive window.
+          await engine.open({...t,source:'browser',zone:effectiveZone(t,data.settings)},{fresh:linked(t)})
           const viewer=token()
           res.setHeader('Set-Cookie','punchy_view='+viewer+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=1200')
-          live={sid:viewer,peer:req.socket.remoteAddress,start:Date.now(),last:Date.now(),chain:Promise.resolve()}
+          live={replaceTask:linked(t)?t:null,sid:viewer,peer:req.socket.remoteAddress,start:Date.now(),last:Date.now(),chain:Promise.resolve()}
         } catch {busy=null;throw new Problem('无法启动浏览器或打开站点，请检查网址、网络与容器日志')}
         return send({ok:true})
       }
       if(['/api/shot','/api/input','/api/close'].includes(path)){
         ensure(own && busy?.id===t.id,'登录窗口已关闭，请重新打开',409)
-        if(path==='/api/close'){await release();return send({ok:true})}
+        if(path==='/api/close'){await release(body.replace===true);return send({ok:true})}
         const shot=path==='/api/shot'
         if(!shot) live.last=Date.now()
         const job=live.chain.then(()=>shot?engine.shot():engine.input(body.action))
@@ -275,16 +394,13 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       if(path==='/api/delete'){
         rmSync(join(dir,'profiles',t.id+'.json'),{force:true})
         rmSync(join(dir,'profiles',t.id+'.json.tmp'),{force:true})
-        if(t.kind==='aliyun'){
-          for(const suffix of ['','.tmp'])rmSync(join(dir,'profiles',t.id+'.aliyun-dci.json'+suffix),{force:true})
-        }
+        clearCredential(dir,t.id)
         delete data.dciBindings[t.id]
         data.tasks=data.tasks.filter(x=>x!==t)
         data.history=data.history.filter(x=>x.id!==t.id)
       } else if(path==='/api/toggle') {
         if(body.enabled===true) {
           confirmRefresh(t,body)
-          ensure(t.source!=='dci'||dci[t.kind],'请先检查 DCI 配置挂载')
         }
         t.enabled=body.enabled===true
         bindSession(t)
