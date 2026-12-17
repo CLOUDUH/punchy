@@ -2,8 +2,8 @@ import {dailyTimes,effectiveZone,local,offset,scheduled} from './model.mjs'
 import {classifyBark} from './bark.mjs'
 
 const home='Asia/Shanghai'
-const labels={success:'成功',already:'已打卡',failed:'失败',unknown:'待核对',login:'需登录'}
-const order=['failed','unknown','login','success','already']
+const labels={success:'成功',already:'已打卡',failed:'失败',unknown:'待核对',login:'需登录',challenge:'需验证'}
+const order=['challenge','failed','unknown','login','success','already']
 const stamp=(day,time)=>Date.parse(day+'T'+time+':00Z')
 
 // Assign a local task day to the Beijing date of its first scheduled slot.
@@ -44,6 +44,8 @@ export function report(data,day=local(home).day,now=new Date()) {
       const item=t.last?.day===date?t.last:date<current?
         data.history.find(x=>x.id===t.id && x.day===date && x.trigger!=='dry'):null
       if(['running','verifying'].includes(item?.status))continue
+      // Give an open viewer a chance to finish before closing the daily digest.
+      if(item?.status==='challenge' && item.reportAfter>now.getTime() && date===current)continue
       if(!item){
         if(date<current)rows.push({name:t.name,status:'failed',message:'已错过执行日期'})
         continue
@@ -62,7 +64,7 @@ export function formatReport({day,rows},events) {
   const selected=rows.filter(r=>events.includes(classifyBark(r.status)))
     .sort((a,b)=>order.indexOf(a.status)-order.indexOf(b.status))
   if(!selected.length)return null
-  const counts={success:0,failed:0,unknown:0,login:0}
+  const counts={success:0,failed:0,unknown:0,login:0,challenge:0}
   for(const row of selected)counts[row.status==='already'?'success':row.status]++
   const stats=Object.keys(counts).filter(k=>counts[k]).map(k=>labels[k]+' '+counts[k]).join(' · ')
   const title='Punchy 打卡汇总 · '+stats

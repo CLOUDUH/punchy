@@ -28,13 +28,13 @@ const paths={
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const logo='<div class="logo"><img src="/icon.svg" alt="">Punchy</div>'
-const label={paused:'已暂停',expired:'已到期',done:'已完成',success:'打卡成功',already:'已打卡',pending:'待执行',scheduled:'等待中',running:'执行中',verifying:'自动核对中',login:'需登录',failed:'失败',unknown:'需核对',ready:'可执行',configured:'仅检测到配置',open:'登录中',dry:'检查中'}
+const label={challenge:'需验证',paused:'已暂停',expired:'已到期',done:'已完成',success:'打卡成功',already:'已打卡',pending:'待执行',scheduled:'等待中',running:'执行中',verifying:'自动核对中',login:'需登录',failed:'失败',unknown:'需核对',ready:'可执行',configured:'仅检测到配置',open:'登录中',dry:'检查中'}
 const checkTime=entry=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(entry.verifyAt)
 const badge=status=>`<span class="badge ${status}">${label[status]||'未知'}</span>`
 const action=(key,title,glyph='',cls='',extra='')=>`<button type="button" data-action="${key}" class="${cls}" ${extra}>${glyph?icon(glyph):''}${title}</button>`
 const mini=(key,title,glyph,extra='')=>action(key,'',glyph,'mini',`aria-label="${title}" title="${title}" ${extra}`)
 const week=['一','二','三','四','五','六','日']
-const attention=s=>['failed','unknown','login'].includes(s)
+const attention=s=>['failed','unknown','login','challenge'].includes(s)
 let state,tab='grid',query='',filter='all',historyId='',historyLimit=50,toaster,remote,refreshId=0
 let draft,watching
 const tabs={grid:'任务看板',log:'执行记录',settings:'系统设置'}
@@ -62,6 +62,11 @@ function windows(times,jitter) {
   return starts.map(time=>limit?`${time}–${format(minutes(time)+limit)}`:time)
 }
 function taskHint(t,r) {
+  if(t.canAssist){
+    const message=t.hasLiveChallenge?'115 正在等待你完成验证。原页面最多保留 5 分钟。':
+      '请点“去验证”打开 115，按页面提示完成报名。Punchy 会自动核对结果。'
+    return '<p class="warning">'+(t.last.status==='challenge'?'':esc(t.last.message)+' ')+message+'</p>'
+  }
   if(t.plan.status==='verifying')return '<p class="hint">正在核对今天的 115 报名，无需重复点击。'+(t.last.enableOnSuccess?'确认后将启用自动打卡。':'')+'</p>'
   if(needsToken(t))return '<p class="warning">请在编辑中填入刷新令牌，保存后即可检查授权配置。</p>'
   if(t.dciChanged)return '<p class="warning">登录信息已变化，任务已自动暂停。请先核对账号。</p>'
@@ -96,7 +101,7 @@ function error(e) {
 }
 async function api(route,body={}) {
   const r=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Punchy':'1'},body:JSON.stringify(body)})
-  if(r.ok && route==='shot') return {blob:await r.blob(),origin:r.headers.get('X-Page-Origin')}
+  if(r.ok && route==='shot') return r.status===204?{confirmed:true}:{blob:await r.blob(),origin:r.headers.get('X-Page-Origin')}
   const j=await r.json()
   if(!r.ok) throw Error(j.error)
   return j
@@ -132,7 +137,7 @@ const canStart=t=>t.watchable&&!t.enabled&&!t.plan.done&&t.plan.status!=='verify
 function card(t){
   const p=t.plan, active=state.busy?.id===t.id, session=active&&state.own
   const verifying=p.status==='verifying'
-  const status=active&&!verifying?(state.busy.mode==='open'?'open':state.busy.mode==='dry'?'dry':'running'):p.status
+  const status=active&&!verifying?({open:'open',dry:'dry',assist:'challenge'}[state.busy.mode]||'running'):p.status
   const r=state.history.find(x=>x.id===t.id)
   const next=p.next?(p.due?'即将执行':(p.next.slice(0,10)===p.day?'今天':p.next.slice(0,10))+' '+p.next.slice(-5)):'—'
   const disabled=state.busy||verifying||needsToken(t)?'disabled':''
@@ -157,8 +162,9 @@ function card(t){
     </div>
     ${taskHint(t,r)}
     <div class="actions">${tools}
-    ${refreshesToken(t)?'':action('open',loginTitle,'browser','',session?'':t.hasCredential&&t.enabled?'disabled title="请先暂停任务再重新登录"':disabled)}${action('dry','检查状态','inspect','',disabled)}
-    ${verifying&&!t.enabled?action('cancelCheck','停止核对','','',active?'disabled':''):action('run','立即执行','play','tint',disabled||p.done||p.day<t.start||t.end&&p.day>t.end?'disabled':'')}</div>
+    ${refreshesToken(t)||t.canAssist?'':action('open',loginTitle,'browser','',session?'':t.hasCredential&&t.enabled?'disabled title="请先暂停任务再重新登录"':disabled)}${action('dry','检查状态','inspect','',t.hasLiveChallenge?'disabled':disabled)}
+    ${t.canAssist?action('assist',session?'返回验证窗口':'去验证','browser','primary',session?'':disabled):
+      verifying&&!t.enabled?action('cancelCheck','停止核对','','',active?'disabled':''):action('run','立即执行','play','tint',disabled||p.done||p.day<t.start||t.end&&p.day>t.end?'disabled':'')}</div>
   </article>`
 }
 function historyView(v){
@@ -598,6 +604,12 @@ async function watch(t,route){
     const display=({entry,enabled,next})=>{
       $('#runStatus').innerHTML=badge(entry.status)
       outcome.textContent=entry.message
+      if(entry.status==='challenge'){
+        viewer.follow=null
+        hint.textContent='验证页最多保留 5 分钟。完成网站验证后会自动核对。'
+        $('.watch footer').innerHTML=action('close','稍后处理')+action('assist','去验证','browser','primary','data-id="'+t.id+'"')
+        return
+      }
       if(entry.status==='verifying'){
         hint.textContent='关闭窗口后仍会自动核对。'+(enable?'确认后将启用自动打卡。':'')
         $('.watch footer').innerHTML='<i></i>'+action('close','后台核对','','primary')
@@ -629,32 +641,74 @@ async function watch(t,route){
     await refresh().catch(()=>note('更新看板失败，请刷新后查看执行记录。'))
   }
 }
-async function openScreen(t) {
+async function openScreen(t,assist=false) {
   if(retired(t)||refreshesToken(t))return
   if(t.hasCredential && !state.own){
     if(t.enabled)throw Error('请先暂停任务再重新登录。')
     if(!confirm('已有登录信息。保存重新登录的结果将替换本任务的原会话，旧配置文件不会改变。确认继续登录？'))return
   }
   const id=t.id
-  show('登录网站',`<div class="block"><p class="opening">正在打开 ${esc(new URL(service(t)?.loginUrl||t.url).host)} …</p></div>`)
-  if(!(state.own && state.busy?.id===id))await api('open',{id})
+  const title=assist?'安全验证':'登录网站'
+  show(title,`<div class="block"><p class="opening">正在打开 ${esc(new URL(service(t)?.loginUrl||t.url).host)} …</p></div>`)
+  const previous=state.own && state.busy?.id===id
+  const {resumed}=previous?{resumed:true}:await api('open',assist?{id,challenge:true}:{id})
   if(!modal.open || !$('.opening')){await api('close',{id});return}
-  show('登录网站 · '+t.name,`<div class="remote">
+  const guidance=resumed?'请在原页面用鼠标或手指拖动滑块。如已超时，按网站提示重新验证。':
+    '原验证窗口已关闭。若当日尚未报名，请点 115 页面里的“报名好运天天见”，再手动完成验证。'
+  show(title+' · '+t.name,`<div class="remote">
+    ${assist?'<p class="hint">'+guidance+' 报名后会自动核对。</p>':''}
     <div class="tools">${mini('back','后退','back')}${mini('reload','刷新','reload')}<b id="origin"></b></div>
     <img id="screen" width="1200" height="800" alt="正在加载远程网页…" tabindex="0">
     <div class="tools"><input id="text" type="password" autocomplete="off" aria-label="向网页输入" placeholder="先点网页输入框，再在此输入文字">${action('type','输入')}${action('enter','回车')}${action('down','下滚')}${action('up','上滚')}</div>
-    <p>核对域名后扫码或点击登录。网站设备限制可能导致办公电脑下线，请在登录后核实。5 分钟无操作或打开满 20 分钟自动关闭。${t.hasCredential?'只有点“保存登录并关闭”才会替换原会话。关闭窗口或超时将保留原会话。':'关闭时自动保存。'}</p>
-    </div><footer><i></i>${action('saveLogin','保存登录并关闭','check',canStart(t)?'':'primary')}${canStart(t)?action('start','保存并自动打卡','play','primary'):''}</footer>`,'viewer')
+    ${assist?'':`<p>核对域名后扫码或点击登录。网站设备限制可能导致办公电脑下线，请在登录后核实。5 分钟无操作或打开满 20 分钟自动关闭。${t.hasCredential?'只有点“保存登录并关闭”才会替换原会话。关闭窗口或超时将保留原会话。':'关闭时自动保存。'}</p>`}
+    </div><footer><i></i>${assist?action('close','关闭并核对','check','primary'):action('saveLogin','保存登录并关闭','check',canStart(t)?'':'primary')}${!assist&&canStart(t)?action('start','保存并自动打卡','play','primary'):''}</footer>`,'viewer')
   const img=$('#screen')
   let url,queue=Promise.resolve()
-  const session=remote={id,linked:t.hasCredential,drain:()=>queue,dispose:()=>{if(url)URL.revokeObjectURL(url)},send:act=>{
+  const session=remote={id,assist,linked:t.hasCredential,drain:()=>queue,dispose:()=>{if(url)URL.revokeObjectURL(url)},send:act=>{
     queue=queue.then(()=>api('input',{id,action:act})).catch(error)
   }}
   const pos=e=>{
     const r=img.getBoundingClientRect()
     return {x:Math.max(0,Math.min(1199,Math.floor((e.clientX-r.left)*1200/r.width))),y:Math.max(0,Math.min(799,Math.floor((e.clientY-r.top)*800/r.height)))}
   }
-  img.onclick=e=>{img.focus();session.send({type:'click',...pos(e)})}
+  img.draggable=false
+  let pointer
+  img.onpointerdown=e=>{
+    if(pointer || !e.isPrimary || e.button!==0 || !img.hasAttribute('src'))return
+    e.preventDefault()
+    img.focus({preventScroll:true})
+    img.setPointerCapture(e.pointerId)
+    pointer={id:e.pointerId,start:pos(e)}
+  }
+  // Limit the input backlog to one move, keeping the latest real pointer sample.
+  function sendMove(p){
+    if(pointer!==p || !p.latest || remote!==session)return
+    p.sending=true
+    session.send({type:'move',...p.latest})
+    p.latest=null
+    session.drain().then(()=>{p.sending=false;sendMove(p)})
+  }
+  img.onpointermove=e=>{
+    if(pointer?.id!==e.pointerId)return
+    const p=pointer,point=pos(e)
+    if(!p.dragging){
+      if(point.x===p.start.x && point.y===p.start.y)return
+      p.dragging=true
+      session.send({type:'down',...p.start})
+    }
+    p.latest=point
+    if(!p.sending)sendMove(p)
+  }
+  img.onpointerup=e=>{
+    if(pointer?.id!==e.pointerId)return
+    session.send({type:pointer.dragging?'up':'click',...pos(e)})
+    pointer=null
+  }
+  img.onpointercancel=img.onlostpointercapture=img.onblur=e=>{
+    if(!pointer || (e.type!=='blur' && pointer.id!==e.pointerId))return
+    if(pointer.dragging)session.send({type:'cancel'})
+    pointer=null
+  }
   let last=0
   img.onwheel=e=>{
     e.preventDefault()
@@ -673,10 +727,11 @@ async function openScreen(t) {
     try{
       const shot=await api('shot',{id})
       if(remote!==session)return
+      if(shot.confirmed){await closeModal();return}
       if(url)URL.revokeObjectURL(url)
       img.src=url=URL.createObjectURL(shot.blob)
       $('#origin').textContent=shot.origin
-      setTimeout(frame,850)
+      setTimeout(frame,pointer?65:assist?300:700)
     }catch(e){if(remote===session)error(e)}
   }
   frame()
@@ -686,14 +741,14 @@ async function closeModal(replace=false){
   if(saving)return
   if(watching){watching.dispose();watching=null}
   if(!remote){modal.close();modal.replaceChildren();return}
-  const {id,linked,dispose,drain}=remote
+  const {id,assist,linked,dispose,drain}=remote
   saving=true;remote=null;dispose()
-  modal.innerHTML='<div class="block">正在关闭登录窗口…</div>'
+  modal.innerHTML='<div class="block">'+(assist?'正在关闭验证窗口并核对报名…':'正在关闭登录窗口…')+'</div>'
   try{
     await drain()
     await api('close',replace?{id,replace:true}:{id})
     await refresh()
-    note(linked&&!replace?'已保留原会话':'登录状态已保存')
+    note(assist?'已开始核对 115 报名结果。':linked&&!replace?'已保留原会话':'登录状态已保存')
   }finally{
     saving=false
     modal.close()
@@ -792,6 +847,9 @@ document.addEventListener('click',async e=>{
           (refreshesToken(t)?'\n'+tokenWarning+'确认接受此风险并执行？':t.watchable?'\n将显示本次操作的网页局部。请确认账号和网站授权。':'')))await run(t,false)
         break
       case 'dry':await run(t,true);break
+      case 'assist':
+        if(watching)await closeModal()
+        await openScreen(t,true);break
       case 'open':await openScreen(t);break
       case 'reload':case 'back':remote.send({type:key});break
       case 'enter':remote.send({type:'key',key:'Enter'});break

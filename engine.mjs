@@ -180,6 +180,48 @@ const variants = ['免费报名','立即报名','报名好运天天见','免费�
 const normalize = s=>s.replace(/\s+/g,'')
 const only = async loc=>await loc.count() === 1 && await loc.isEnabled()
 const dailyButton = page=>page.locator('footer[aria-label="报名操作"] button[type="button"][class*="DailyLuckActivity_signup_control__"]:visible')
+const challenge = result('challenge','115 需要安全验证，请在原页面手动完成。')
+
+function dailyPage(page){
+  const url=new URL(page.url())
+  return url.origin==='https://115.com' && /^\/storage\/endorse\/anniversary(?:\/daily)?\/?$/.test(url.pathname)
+}
+
+// After a submission, only ask whether a human prompt is visible. Never
+// interact with it, or return page text, images or frame URLs to the caller.
+async function challenge115(page){
+  if(!dailyPage(page))return false
+  const prompt=/请.{0,6}完成.{0,6}验证|安全验证|人机验证|滑动|滑块|拼图验证|拖动|按住|验证码|verify you are human|drag the slider/i
+  const widgets='iframe, [role="slider"], canvas, input[placeholder*="验证码"], input[aria-label*="验证码"]'
+  for(const frame of page.frames()){
+    const active=await frame.getByText(prompt).or(frame.locator(widgets)).filter({visible:true}).evaluateAll(nodes=>nodes.some(el=>{
+      if(el.closest('button,a,[role="button"],[aria-hidden="true"],[hidden]') || !el.checkVisibility({checkOpacity:true}))return false
+      const text=(el.innerText||'').replace(/\s+/g,'')
+      if(/取消|已过期|超时|失败|未通过|失效|已通过|验证成功|重新验证/.test(text))return false
+      if(el.tagName==='IFRAME'){
+        return el.clientWidth>32 && el.clientHeight>32 &&
+          /captcha|geetest|yidun|验证码|安全验证|人机验证|滑动验证|拼图验证/i.test([el.title,el.name,el.id,el.getAttribute('aria-label'),el.src].join(' '))
+      }
+      if(el.tagName==='INPUT')return !el.disabled && !!el.closest('dialog,[role="dialog"],[aria-modal="true"]')
+      if(/拖动|按住|滑动/.test(text) && /滑块|拼图|验证|最右/.test(text) && !/如何|为什么|说明|规则|帮助/.test(text))return true
+      if(/^(请.{0,6}完成.{0,6}验证|安全验证|人机验证|滑动验证|滑块验证|拼图验证|请.{0,4}输入验证码|verifyyouarehuman|dragtheslider.*)[。！.!：:]*$/i.test(text))return true
+      return el.matches('canvas,[role="slider"]') && !!el.closest('[class*="captcha" i],[id*="captcha" i],[class*="geetest" i],[class*="yidun" i]')
+    })).catch(()=>false)
+    if(!active)continue
+    // Visibility inside an iframe does not imply its outer iframe is visible.
+    let visible=true
+    for(let child=frame;child?.parentFrame();child=child.parentFrame()){
+      const owner=await child.frameElement().catch(()=>null)
+      if(!owner){visible=false;break}
+      visible=await owner.evaluate(el=>el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) &&
+        !el.closest('[hidden],[aria-hidden="true"]') && el.clientWidth>32 && el.clientHeight>32).catch(()=>false)
+      await owner.dispose()
+      if(!visible)break
+    }
+    if(visible && dailyPage(page))return true
+  }
+  return false
+}
 
 // Keep only a category for a blocking notice that may disappear on navigation.
 // A receipt, a toast or other members' activity is never proof of enrolment.
@@ -245,10 +287,7 @@ async function rememberAction(target) {
 }
 
 async function inspect115(page,task,day) {
-  const u = new URL(page.url())
-  if (u.origin !== 'https://115.com' || !/^\/storage\/endorse\/anniversary(?:\/daily)?\/?$/.test(u.pathname)) {
-    return needLogin
-  }
+  if(!dailyPage(page))return needLogin
   // A guest sees the same signup button as a signed-in user.
   if (await page.getByText(/^(登录后看看我能领取多少|登录查看)$/).filter({visible:true}).count()) return needLogin
   const date = page.locator('[class*="DailyLuckActivity_period_date__"]:visible')
@@ -332,6 +371,7 @@ async function observe(page,task,day,{step,verify=false,timeout=task.kind==='115
     catch(err){
       if(!verify || page.isClosed() || !/Execution context was destroyed|because of a navigation/i.test(err.message))throw err
     }
+    if (progress && await challenge115(page)) return challenge
     if (progress && !progress.issue)progress.issue=await signupIssue(page).catch(()=>undefined)
     if (state?.status === 'already') {
       if (!verify || task.kind!=='115') return state
@@ -425,8 +465,9 @@ export async function executeSteps(page,task,dry,day,progress,today,afterClick) 
   }
   if (!progress.clicked) return result('failed','请添加一个点击步骤')
   const confirmed = result('success',daily ? '刷新后已确认当日 115 报名' : '已点击并确认成功标记')
-  const initial = await observe(page,task,day,{verify:true,timeout:5000,progress:daily?progress:null})
+  const initial = await observe(page,task,day,{verify:true,timeout:daily?12000:5000,progress:daily?progress:null})
   if (today() !== day) return unknown
+  if (daily && (initial.status==='challenge' || await challenge115(page))) return challenge
   if (!daily && initial.status === 'already') return confirmed
   const unconfirmed=progress.issue?{...unknown,issue:progress.issue}:unknown
   // Revisit using a GET; reloading a POST response can resubmit a form.
@@ -437,10 +478,19 @@ export async function executeSteps(page,task,dry,day,progress,today,afterClick) 
 
 export class Engine {
   constructor(dataDir,{resolve=publicAddress, setup, now=()=>new Date()}={}) {
+    this.dataDir = dataDir
     this.profiles = join(dataDir,'profiles')
     this.resolve = resolve
     this.setup = setup
     this.now = now
+  }
+  fork() {
+    return new Engine(this.dataDir,{resolve:this.resolve,setup:this.setup,now:this.now})
+  }
+  async confirmed115(task,day) {
+    if (task.kind!=='115' || day!==local('Asia/Shanghai',this.now()).day) return false
+    const state=await inspect(this.context.pages()[0],task,day)
+    return state?.status==='already'
   }
   async open(task,{automatic=false,dciState,fresh=false}={}) {
     const builtin=Object.hasOwn(sites,task.kind)
@@ -484,7 +534,7 @@ export class Engine {
       throw err
     }
   }
-  async run(task,{dry=false,day,dciState,onStage,verifyOnly=false}={}) {
+  async run(task,{dry=false,day,dciState,onStage,verifyOnly=false,holdChallenge=false}={}) {
     if (verifyOnly && (task.kind!=='115' || dciState || !day)) return result('failed','仅支持按报名日期核对 115 任务')
     const progress = { clicked:false }
     let outcome
@@ -524,7 +574,9 @@ export class Engine {
     } catch {
       outcome = progress.clicked ? unknown : result('failed','未完成页面检查，请检查网络、登录和操作规则')
     } finally {
-      try { await this.close({discard:verifyOnly}) }
+      const keep=holdChallenge && task.kind==='115' && !dry && !verifyOnly && !dciState &&
+        progress.clicked && outcome?.status==='challenge'
+      try { if(!keep)await this.close({discard:verifyOnly}) }
       catch { outcome = progress.clicked ? unknown : result('failed','保存登录状态失败，请检查数据卷和写入权限') }
     }
     return outcome
@@ -539,10 +591,14 @@ export class Engine {
   }
   async input({type,x,y,delta,key,text}) {
     const page = this.current()
-    if (type==='click' || (type==='scroll' && x!=null)) {
+    if (type==='cancel') return page.mouse.up()
+    if (['click','down','move','up'].includes(type) || (type==='scroll' && x!=null)) {
       ensure(Number.isFinite(x) && x>=0 && x<desktop.width && Number.isFinite(y) && y>=0 && y<desktop.height,'坐标超出范围')
       if (type==='click') return page.mouse.click(x,y)
       await page.mouse.move(x,y)
+      if (type==='down') return page.mouse.down()
+      if (type==='up') return page.mouse.up()
+      if (type==='move') return
     }
     if (type==='scroll') {
       ensure(Number.isFinite(delta),'无效的滚动距离')

@@ -17,6 +17,9 @@ const token=()=>randomBytes(24).toString('hex')
 const checkDelays=[30000,120000,300000]
 const beijing='Asia/Shanghai'
 const checking=t=>t.kind==='115' && t.last?.status==='verifying'
+const canAssist=t=>t.kind==='115' && t.last?.day===local(beijing).day &&
+  (t.last.status==='challenge' || (t.last.trigger==='verify' && ['failed','unknown','login'].includes(t.last.status)))
+const needsHuman='请在 Punchy 的 115 任务中点“去验证”，手动完成网站验证。'
 function queueCheck(entry,checks=0){
   const delay=checkDelays[checks]
   const interval=delay<60000?delay/1000+' 秒':delay/60000+' 分钟'
@@ -82,7 +85,8 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   }
   function publicTask(t){
     const {source,...task}=t
-    return {...task,hasCredential:!!credential(t),watchable:watchable(t),plan:plan(t,data.settings)}
+    const assist=canAssist(t)?{canAssist:true,hasLiveChallenge:parked?.task===t && Date.now()<parked.until}:{}
+    return {...task,...assist,hasCredential:!!credential(t),watchable:watchable(t),plan:plan(t,data.settings)}
   }
   function confirmRefresh(t,body){
     ensure(t.kind!=='iqiyi','爱奇艺原会员签到已下线，仅可检查入口')
@@ -159,7 +163,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   }
   // Keep the original enrolment date even if a read crosses Beijing midnight.
   // Only positive evidence from that date can complete a pending submission.
-  function checked(t,status,message){
+  function checked(t,status,message,{afterAssist=false}={}){
     const {day,time,checks,enableOnSuccess}=t.last
     const now=local(beijing)
     const entry={trigger:'verify',at:Date.now(),day,time:now.day===day?now.time:time,zone:beijing,checks,status,message}
@@ -167,11 +171,14 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       t.enabled=true
       bindSession(t)
     }
+    if(['challenge','verifying'].includes(status) && enableOnSuccess)entry.enableOnSuccess=true
     if(status==='verifying'){
-      queueCheck(entry,checks)
-      if(enableOnSuccess)entry.enableOnSuccess=true
-      if(t.last.issue)entry.issue=t.last.issue
-      entry.readyCount=t.last.readyCount
+      if(afterAssist)Object.assign(entry,{checks:0,issue:'challenge',verifyAt:Date.now()})
+      else{
+        queueCheck(entry,checks)
+        if(t.last.issue)entry.issue=t.last.issue
+        entry.readyCount=t.last.readyCount
+      }
     }
     t.last=entry
     record(t,entry)
@@ -214,7 +221,15 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   // One-way upgrade from the old administrator database.
   delete data.auth
   save()
-  let busy=null,stopping=false,live=null
+  let busy=null,stopping=false,live=null,parked=null
+  // Retain at most one unclaimed challenge. Only a normal LAN viewer with
+  // its own session cookie can request pixels or send input after claiming it.
+  async function discardParked(t){
+    if(!parked || parked.task!==t)return
+    const {browser}=parked
+    parked=null
+    await browser.close({discard:true}).catch(()=>{})
+  }
   const persistNotice=(ok)=>{
     data.notice={ok,at:Date.now()}
     save()
@@ -283,7 +298,9 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       if(!expiredCheck(t)){
         if(result?.status==='ready')entry.readyCount=(entry.readyCount||0)+1
         if(result?.status==='already')checked(t,'already','自动核对已确认今天的 115 报名。')
+        else if(entry.issue==='challenge' && result?.status==='ready')checked(t,'challenge','页面仍显示报名入口。'+needsHuman)
         else if(entry.checks<checkDelays.length)checked(t,'verifying')
+        else if(entry.issue==='challenge')checked(t,'challenge','仍未确认 115 报名。'+needsHuman)
         else if(result?.status==='login'||entry.issue==='login')checked(t,'login','115 要求登录或验证，未确认报名。今天不会自动重复提交。')
         else if(entry.issue==='space')checked(t,'failed','115 提示需要先领取空间，未执行领取操作。今天不会自动重复提交。')
         else if(entry.readyCount===entry.checks)checked(t,'failed',`自动核对 ${entry.checks} 次均只看到报名入口，未确认报名。今天不会自动重复提交。`)
@@ -303,7 +320,10 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     }
     const p=plan(t,data.settings)
     const dry=trigger==='dry'
+    ensure(parked?.task!==t,'原报名页正在等待安全验证，请点“去验证”。',409)
     if(!dry) {
+      ensure(p.status!=='challenge','请先完成 115 安全验证，不能重复报名。',409)
+      ensure(t.kind!=='115'||!parked,'另一个 115 任务正在等待验证，请稍后再试。',409)
       ensure(!checking(t),'正在自动核对报名结果，无需再次提交',409)
       ensure(!p.done,'今天已完成，无需重复执行',409)
       ensure((!t.end||p.day<=t.end) && (!t.start||p.day>=t.start),'不在任务日期范围内')
@@ -321,11 +341,23 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         else if(t.kind==='v2ex' && creds?.badProxy)result={status:'failed',message:'原代理设置不兼容，仅支持无认证的内网 HTTP 代理。未改为直连。'}
         else if(t.kind==='aliyun'){
           result=await runAliDci(dir,creds,{id:t.id,day:p.day,dry,today:()=>local(p.zone).day},aliRequest)
-        }else result=await engine.run({...t,zone:p.zone},{day:p.day,dry,dciState:creds,...(onStage?{onStage}:{})})
+        }else result=await engine.run({...t,zone:p.zone},{day:p.day,dry,dciState:creds,
+          ...(t.kind==='115'&&!dry?{holdChallenge:true}:{}),...(onStage?{onStage}:{})})
       }
       catch {result={status:dry?'failed':'unknown',message:'浏览器异常退出，请核对网站状态'}}
       Object.assign(entry,{status:result.status,message:result.message})
-      if(!dry && t.kind==='115' && entry.status==='unknown' && local(beijing).day===entry.day){
+      if(!dry && t.kind==='115' && entry.status==='challenge'){
+        if(!stopping && entry.day===local(beijing).day){
+          const browser=engine
+          engine=browser.fork()
+          parked={task:t,browser,until:Date.now()+5*60000}
+          entry.message=needsHuman
+          entry.reportAfter=Date.now()+30000
+        }else{
+          await engine.close({discard:true})
+          entry.message='原验证窗口已关闭，未确认当日报名。'
+        }
+      }else if(!dry && t.kind==='115' && entry.status==='unknown' && local(beijing).day===entry.day){
         if(['login','space'].includes(result.issue))entry.issue=result.issue
         queueCheck(entry)
       }else delete entry.enableOnSuccess
@@ -337,7 +369,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
       record(t,entry)
       const confirmedByCheck=dry && t.kind==='115' && result.status==='already' &&
         t.last?.day===entry.day && entry.day===local(beijing).day &&
-        (checking(t) || t.last.status==='unknown' || (t.last.trigger==='verify' && ['login','failed'].includes(t.last.status)))
+        (checking(t) || t.last.status==='unknown' || canAssist(t))
       if(confirmedByCheck)checked(t,'already','检查状态时已确认今日 115 报名。')
       save()
       if(!dry || confirmedByCheck)await flushReports()
@@ -351,7 +383,12 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     try {
       await session.chain
       const t=session.replaceTask
-      await engine.close({discard:!!t&&!replace})
+      await session.browser.close({discard:!!t&&!replace})
+      const target=session.assistTask
+      if(target && target.last.day===local(beijing).day){
+        checked(target,'verifying','正在重新读取 115 当日报名结果，不会再次提交。',{afterAssist:true})
+        save()
+      }
       if(t && replace){
         t.source='browser'
         bindSession(t)
@@ -364,13 +401,15 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
   async function tick() {
     if(stopping) return
     const now=Date.now()
-    if(live && (now-live.last>5*60000 || now-live.start>20*60000)) await release()
+    if(parked && (now>=parked.until || parked.task.last.day!==local(beijing).day))await discardParked(parked.task)
+    if(live && (now-live.last>5*60000 || now-live.start>20*60000 ||
+        (live.assistTask && live.assistTask.last.day!==local(beijing).day)))await release()
     for(const [task,view] of waiting)if(!view.valid())cancelWait(task)
     if(busy) return
     for(const task of data.tasks)if(expiredCheck(task))save()
     const pending=data.tasks.find(t=>checking(t) && t.last.verifyAt<=now)
     if(pending)return verify115(pending)
-    const t=data.tasks.find(x=>plan(x,data.settings).due)
+    const t=data.tasks.find(x=>(!parked || x.kind!=='115') && plan(x,data.settings).due)
     if(!t)return flushReports()
     const view=waiting.get(t)
     if(!view)return execute(t,'auto')
@@ -512,7 +551,12 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
             item.source='stored'
           }
         }
-        if(t) {cancelWait(t);if(!item.enabled)cancelCheck(t);Object.assign(t,item)}
+        if(t) {
+          cancelWait(t)
+          if(!item.enabled){cancelCheck(t);delete t.last?.enableOnSuccess}
+          Object.assign(t,item)
+          if(!t.enabled)await discardParked(t)
+        }
         else data.tasks.push(item)
         bindSession(t||item)
         save();return send({id:item.id,hasCredential:!!credential(item)})
@@ -570,18 +614,27 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         return send(await execute(t,body.dry?'dry':'manual'))
       }
       if(path==='/api/open') {
+        const assist=body.challenge===true
+        if(assist)ensure(canAssist(t),'没有可处理的当日 115 验证，请刷新看板。',409)
+        else ensure(parked?.task!==t,'115 已保留原报名页，请点“去验证”。',409)
         ensure(!checking(t),'正在核对原账号的报名结果，请稍后再更换登录。',409)
         ensure(!['aliyun','iqiyi'].includes(t.kind),'此模板无需打开浏览器')
         ensure(!linked(t)||!t.enabled,'请先暂停任务再重新登录')
         ensure(!busy && !stopping,'浏览器正在使用',409)
         cancelWait(t)
-        busy={id:t.id,mode:'open'}
+        busy={id:t.id,mode:assist?'assist':'open'}
         try {
-          // Re-login always starts clean. Imported cookies are never exposed in an interactive window.
-          await engine.open({...t,source:'browser',zone:effectiveZone(t,data.settings)},{fresh:linked(t)})
+          if(parked?.task===t && Date.now()>=parked.until)await discardParked(t)
+          const resumed=assist && parked?.task===t
+          const browser=resumed?parked.browser:engine
+          // Reopening an expired verification is interactive only. Never replay a submission.
+          if(resumed)parked=null
+          else await browser.open({...t,source:'browser',zone:effectiveZone(t,data.settings)},{fresh:linked(t)})
           const viewer=token()
           res.setHeader('Set-Cookie','punchy_view='+viewer+'; HttpOnly; SameSite=Strict; Path=/api; Max-Age=1200')
-          live={replaceTask:linked(t)?t:null,sid:viewer,peer:req.socket.remoteAddress,start:Date.now(),last:Date.now(),chain:Promise.resolve()}
+          live={browser,assistTask:assist?t:null,replaceTask:linked(t)?t:null,sid:viewer,peer:req.socket.remoteAddress,
+            start:Date.now(),last:Date.now(),chain:Promise.resolve()}
+          if(assist)return send({ok:true,resumed})
         } catch {busy=null;throw new Problem('无法启动浏览器或打开站点，请检查网址、网络与容器日志')}
         return send({ok:true})
       }
@@ -590,10 +643,20 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         if(path==='/api/close'){await release(body.replace===true);return send({ok:true})}
         const shot=path==='/api/shot'
         if(!shot) live.last=Date.now()
-        const job=live.chain.then(()=>shot?engine.shot():engine.input(body.action))
+        const session=live
+        const {browser}=session
+        const job=session.chain.then(async()=>{
+          if(!shot)return browser.input(body.action)
+          if(session.assistTask && browser.confirmed115 && Date.now()>=(session.inspectAt||0)){
+            session.inspectAt=Date.now()+1000
+            if(await browser.confirmed115(t,t.last.day).catch(()=>false))return null
+          }
+          return browser.shot()
+        })
         live.chain=job.catch(()=>{})
         const result=await job
-        if(shot && engine.current) res.setHeader("X-Page-Origin",new URL(engine.current().url()).origin)
+        if(shot && result===null){res.writeHead(204);res.end();return}
+        if(shot && browser.current)res.setHeader("X-Page-Origin",new URL(browser.current().url()).origin)
         return shot?send(result,200,'image/jpeg'):send({ok:true})
       }
       ensure(t.id!==busy?.id,'任务正在使用中')
@@ -605,13 +668,18 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
         delete data.dciBindings[t.id]
         data.tasks=data.tasks.filter(x=>x!==t)
         data.history=data.history.filter(x=>x.id!==t.id)
+        await discardParked(t)
       } else if(path==='/api/toggle') {
         if(body.enabled===true) {
           confirmRefresh(t,body)
         }
         cancelWait(t)
         t.enabled=body.enabled===true
-        if(!t.enabled)cancelCheck(t)
+        if(!t.enabled){
+          cancelCheck(t)
+          delete t.last?.enableOnSuccess
+          await discardParked(t)
+        }
         bindSession(t)
       } else throw new Problem('未知请求',404)
       save();return send({ok:true})
@@ -625,6 +693,7 @@ export function createApp(dir,engine=new Engine(dir),deliverBark=sendBark,{dciPa
     stopping=true;clearInterval(timer)
     for(const task of waiting.keys())cancelWait(task)
     const closed=new Promise(r=>server.close(r))
+    if(parked)await discardParked(parked.task)
     await release()
     await engine.shutdown()
     await closed

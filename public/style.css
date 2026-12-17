@@ -95,7 +95,7 @@ main.wrap{padding:32px 0 80px}
 .badge{display:inline-flex;gap:7px;align-items:center;border-radius:20px;height:27px;padding:0 11px;font-size:12px;font-weight:550;white-space:nowrap;background:#f0f3f4;color:#65767a}
 .badge:before{background:currentColor;width:6px;height:6px}
 .badge.done,.badge.already,.badge.success,.badge.ready{background:#e3f7ec;color:#147551}
-.badge.failed,.badge.unknown{background:#fff0ec;color:var(--red)}
+.badge.failed,.badge.unknown,.badge.challenge{background:#fff0ec;color:var(--red)}
 .badge.login{background:#fff4e6;color:#ab611d}
 .badge.pending,.badge.running,.badge.verifying,.badge.dry,.badge.open{background:#eaf2ff;color:#3266b6}
 button.switch{padding:0;width:41px;height:24px;background:#bdcaca;border:0;border-radius:20px;justify-content:flex-start}
@@ -286,7 +286,7 @@ dialog.viewer{width:min(1050px,96vw)}
 .tools{flex-wrap:wrap}
 .tools input,.tools b{min-width:100px;flex:1;overflow-wrap:anywhere}
 .tools b{font-size:14px}
-#screen{display:block;width:100%;height:auto;max-width:calc(105svh - 190px);margin:10px auto;cursor:crosshair;border-radius:5px;box-shadow:0 0 0 1px var(--line)}
+#screen{display:block;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;width:100%;height:auto;max-width:calc(105svh - 190px);margin:10px auto;cursor:crosshair;border-radius:5px;box-shadow:0 0 0 1px var(--line)}
 #toast{position:fixed;z-index:5;bottom:30px;left:50%;transform:translateX(-50%);color:#fff;background:#173b33;border-radius:10px;padding:13px 22px;max-width:92vw;width:max-content;box-shadow:0 8px 28px #16392f22}
 @media(max-width:850px){
   .system{gap:10px}.system .online{padding:0;border:0}

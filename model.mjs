@@ -111,9 +111,9 @@ export function plan(t,settings,now = new Date()) {
   const actualTimes=dailyTimes(t,day)
   const r=t.last?.day === day ? t.last : null
   const done=['success','already'].includes(r?.status)
-  const held=['unknown','running','verifying'].includes(r?.status) || r?.trigger==='verify'
+  const held=['unknown','running','verifying','challenge'].includes(r?.status) || r?.trigger==='verify'
   const today=scheduled(t,day)
-  const status=r?.status==='verifying'?'verifying':!t.enabled?'paused':t.end && day>t.end?'expired':done?'done':r?.status || (today?'pending':'scheduled')
+  const status=['verifying','challenge'].includes(r?.status)?r.status:!t.enabled?'paused':t.end && day>t.end?'expired':done?'done':r?.status || (today?'pending':'scheduled')
   let due='',next=''
   if (t.enabled && status!=='expired') {
     const base = t.start && day<t.start ? t.start : day

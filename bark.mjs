@@ -18,7 +18,7 @@ export function normalizeBark(raw) {
 export function classifyBark(status) {
   if (status==='success' || status==='already') return 'success'
   if (status==='failed' || status==='unknown') return 'failed'
-  if (status==='login') return 'login'
+  if (status==='login' || status==='challenge') return 'login'
   return null
 }
 

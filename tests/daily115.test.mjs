@@ -1,5 +1,7 @@
 import {test,before,after} from 'node:test'
 import assert from 'node:assert/strict'
+import {once} from 'node:events'
+import {createApp} from '../server.mjs'
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -176,6 +178,107 @@ test('115 remembers a transient verification notice without treating a dialog as
   assert.equal(result.status,'unknown')
   assert.equal(result.issue,'login')
   assert.equal(await clicks(),'daily;')
+})
+
+for(const [name,content,delay] of [
+  ['a visible gesture prompt','<div>请拖动下方滑块完成拼图</div>',0],
+  ['a delayed iframe prompt','<iframe srcdoc="<p>请完成安全验证</p>"></iframe>',5300],
+  ['a labeled challenge iframe','<iframe title="滑动验证码"></iframe>',0],
+  ['a dialog asking for a verification code','<div role="dialog"><input placeholder="请输入验证码"></div>',0],
+  ['an accessible challenge widget','<div class="captcha"><div role="slider" style="height:40px"></div></div>',0]
+]){
+  test('115 preserves the submitted page for a human when it displays '+name,async t=>{
+    const {page,task,loads,clicks}=await fixture(t)
+    await page.evaluate(({content,delay})=>{
+      daily.onclick=e=>{
+        e.stopPropagation()
+        localStorage.clicks=(localStorage.clicks||'')+'daily;'
+        setTimeout(()=>{document.querySelector('#banner').innerHTML=content},delay)
+      }
+    },{content,delay})
+    const outcome=await executeSteps(page,task,false,day,{clicked:false},()=>day)
+    assert.deepEqual(outcome,{status:'challenge',message:'115 需要安全验证，请在原页面手动完成。'})
+    assert.equal(loads(),1)
+    assert.equal(await clicks(),'daily;')
+    assert.equal(await page.locator('#banner > *').count(),1)
+  })
+}
+
+test('115 ignores hidden challenges, cancelled prompts and ordinary button labels',async t=>{
+  const {page,run,loads,clicks}=await fixture(t)
+  await page.evaluate(()=>{
+    daily.onclick=()=>{
+      document.querySelector('#banner').innerHTML=`
+        <div style="opacity:0">请按住滑块完成拼图</div>
+        <iframe hidden title="滑动验证码" srcdoc="<p>请拖动滑块完成拼图</p>"></iframe>
+        <div role="alert">已取消滑动验证，尚未报名。</div>
+        <p>为什么需要滑动验证？</p>
+        <button>滑动验证</button>`
+    }
+  })
+  assert.deepEqual(await run(),{status:'success',clicked:true})
+  assert.equal(loads(),2)
+  assert.equal(await clicks(),'daily;')
+})
+
+test('115 hands the original page to a viewer and rechecks the site after it reports enrollment',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(day+'T10:35:00+08:00')})
+  const task={...preset(),enabled:true,jitter:0}
+  const dir=await mkdtemp(join(tmpdir(),'punchy-handoff-'))
+  await writeFile(join(dir,'db.json'),JSON.stringify({
+    settings:{zone:'Asia/Shanghai',notify:'off',hook:''},tasks:[task],history:[]
+  }))
+  let loads=0,submitted=0
+  const engine=new Engine(dir,{
+    resolve:async()=>undefined,
+    setup:async context=>{
+      context.on('console',msg=>{if(msg.text()==='submitted')submitted++})
+      await context.route('**/*',route=>{
+        if(route.request().url()!==task.url || route.request().method()!=='GET')return route.abort()
+        loads++
+        return route.fulfill({contentType:'text/html; charset=utf-8',body:markup+`<script>
+          daily.onclick=e=>{
+            e.stopPropagation()
+            console.log('submitted')
+            document.querySelector('#banner').innerText='请完成安全验证'
+          }
+        </script>`})
+      })
+    }
+  })
+  const app=createApp(dir,engine,undefined,{dciPath:join(dir,'missing')})
+  const page=await browser.newPage({viewport:{width:390,height:800}})
+  t.after(async()=>{
+    await page.close()
+    await app.stop()
+    await rm(dir,{recursive:true,force:true})
+  })
+  app.server.listen(0,'127.0.0.1')
+  await once(app.server,'listening')
+  await app.tick()
+  const original=engine.current()
+  await page.goto('http://127.0.0.1:'+app.server.address().port)
+  await page.getByRole('button',{name:'去验证',exact:true}).click()
+  await page.locator('#screen[src]').waitFor()
+  assert.equal(engine.current(),original)
+  assert.equal(loads,1)
+  assert.equal(submitted,1)
+  assert.match(await page.locator('dialog .hint').innerText(),/原页面/)
+  // The local fixture publishes the positive status. No real website or puzzle is involved.
+  await original.evaluate(()=>{
+    document.querySelector('#banner').replaceChildren()
+    localStorage.enrolled='1'
+    done()
+  })
+  t.mock.timers.tick(1500)
+  await page.locator('dialog').waitFor({state:'hidden',timeout:12000})
+  await app.tick()
+  await page.reload()
+  await page.locator('.task .done').waitFor()
+  assert.equal(loads,2)
+  assert.equal(submitted,1)
+  const saved=JSON.parse(await readFile(join(dir,'db.json'),'utf8'))
+  assert.deepEqual(saved.history.map(entry=>entry.status),['already','verifying','challenge'])
 })
 
 async function lookupFixture(t,script){
