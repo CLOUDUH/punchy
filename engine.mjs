@@ -239,32 +239,40 @@ async function inspect115(page,task,day) {
   if (u.origin !== 'https://115.com' || !/^\/storage\/endorse\/anniversary(?:\/daily)?\/?$/.test(u.pathname)) {
     return needLogin
   }
+  // A guest sees the same signup button as a signed-in user.
+  if (await page.getByText(/^(登录后看看我能领取多少|登录查看)$/).filter({visible:true}).count()) return needLogin
   const date = page.locator('[class*="DailyLuckActivity_period_date__"]:visible')
   const header = page.locator('[class*="DailyLuckActivity_period_heading__"]:visible')
   const button = dailyButton(page)
   if (await date.count() !== 1 || await button.count() !== 1 || await header.count() !== 1) return
   const label = normalize(await date.innerText())
   const dateParts = label.match(/^(\d{4})年(\d{1,2})月(\d{1,2})日.*报名日期[（(]北京时间[）)]/)
-  if (!dateParts) return
+  if (!dateParts) return result('failed','未能识别 115 报名日期，未操作')
   const displayed = dateParts.slice(1).map(v=>v.padStart(2,'0')).join('-')
   if (displayed !== day) return result('failed','报名日期与北京时间当天不符，未操作')
-  const text = normalize(await button.innerText())
+  const raw = await button.innerText()
+  const text = normalize(raw)
   const heading = normalize(await header.innerText())
   if (!heading.includes('每天报名，好运相见')) return
   if (text.startsWith('已报名好运天天见') && heading.includes('已报名好运天天见')) return already
   if (/登录|验证/.test(text)) return needLogin
   if (heading.includes('已报名') || /已报名|未开放|即将|截止|结束/.test(text)) return
+  // The button has a short accessible name and a separate <small> explanation.
+  // Only strip the verified free-entry notice. A new condition must fail closed.
+  const title = text.replace(/免费报名[·•]明天11[:：]15开奖时无需在线$/,'')
   const configured = normalize(task.steps[0].value)
-  if (!(configured === variants[0] ? variants.includes(text) : text === configured)) return
-  if (!text.includes('报名') || /VIP|支付|元|券|星期五|兑换|购买|取消|分享|套餐|开通|充值|授权|订阅|领取|付费|¥|￥/i.test(text)) return
   const aria = await button.getAttribute('aria-label')
-  if (aria && normalize(aria) !== text) return
-  if (await button.isEnabled()) {
-    // Bind the click to the exact observed label so a changed control cannot be used.
-    const raw = await button.innerText()
-    if (normalize(raw) !== text) return
-    return { ...ready, target:button.and(page.getByRole('button',{name:aria || raw,exact:true})) }
+  const matches = configured===variants[0] ? variants.includes(title) : configured===title || configured===text
+  if (!matches || !title.includes('报名') || /VIP|支付|元|券|星期五|兑换|购买|取消|分享|套餐|开通|充值|授权|订阅|领取|付费|¥|￥/i.test(text) ||
+      (aria && ![text,title].includes(normalize(aria)))) {
+    return result('failed','115 报名按钮或附加说明与免费报名规则不符，未点击')
   }
+  // Keep both checks attached to the locator until Playwright actually clicks.
+  // The subtitle can change without changing aria-label.
+  const fullText = new RegExp('^\\s*'+[...text].map(c=>RegExp.escape(c)).join('\\s*')+'\\s*$')
+  const target = button.filter({hasText:fullText}).and(page.getByRole('button',{name:aria || raw,exact:true}))
+  if (!await only(target)) return result('failed','115 报名按钮不可用或名称不一致，未点击')
+  return {...ready,target}
 }
 
 function selector(s) {
@@ -303,9 +311,9 @@ async function inspect(page,task,day,step) {
 }
 
 // Wait for client-side rendering. Require a stable first actionable state.
-async function observe(page,task,day,{step,verify=false,timeout=8000,settle=0}={}) {
+async function observe(page,task,day,{step,verify=false,timeout=task.kind==='115'?16000:8000,settle=0}={}) {
   const end = performance.now()+timeout
-  let firstReady
+  let firstReady,blockedAt,blocked
   do {
     // A redirect after submission can replace the document during a read.
     // Retry only the read-only verification in the original timeout window.
@@ -314,16 +322,29 @@ async function observe(page,task,day,{step,verify=false,timeout=8000,settle=0}={
     catch(err){
       if(!verify || page.isClosed() || !/Execution context was destroyed|because of a navigation/i.test(err.message))throw err
     }
-    if (state?.status === 'already' || state?.status === 'login') return state
-    if (!verify && state?.status === 'failed') return state
+    if (state?.status === 'already') return state
+    if (state?.status === 'login' || (!verify && state?.status === 'failed')) {
+      if (task.kind!=='115' || verify) return state
+      // 115 may briefly render its guest banner or yesterday's date before
+      // resolving the account and period. Never click during this interval.
+      if (blocked?.message!==state.message) {blocked=state;blockedAt=performance.now()}
+      if (performance.now()-blockedAt>=2000) return state
+    } else blocked=undefined
     if (!verify && state?.status === 'ready') {
       firstReady ??= performance.now()
-      if (performance.now()-firstReady >= settle) return state
+      if (performance.now()-firstReady >= settle) {
+        if (task.kind!=='115') return state
+        // The narrow layout puts the footer inside nested scrolling panels.
+        // Trial checks visibility and actionability without dispatching a click.
+        try {await state.target.click({trial:true,timeout:3500})}
+        catch {return result('failed','115 报名按钮已变化或被遮挡，未点击')}
+        return await inspect(page,task,day,step) || result('failed','115 报名区已变化，未点击')
+      }
     } else firstReady = undefined
     await delay(250)
   } while (performance.now()<end)
-  return result('failed',task.kind==='115'
-    ? '未识别当日报名状态，请检查登录、日期和报名按钮文字'
+  return blocked || result('failed',task.kind==='115'
+    ? '未找到唯一的 115 当日报名区，请在登录窗口检查活动页是否已加载'
     : '未找到唯一可用的目标，请检查登录、页面范围和步骤')
 }
 

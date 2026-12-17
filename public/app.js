@@ -502,7 +502,7 @@ function editor(t){
     ${retired(t)?'':schedule(t)}
     ${is115?`<details><summary>高级设置</summary>
       <label>报名按钮文字${input('button',t.steps[0].value,'免费报名','maxlength="50"')}</label>
-      <p>默认识别“免费报名”“立即报名”等常见文字。若检查失败，可按网页上的完整文字修改。</p></details>`:''}
+      <p>默认可识别“报名好运天天见”等按钮及下方免费开奖说明。保留“免费报名”即可，手动填写时只填按钮主标题。</p></details>`:''}
     </section>
     <footer>${t.id?action('delete','删除任务','trash','danger'):''}<i></i>${action('close','取消')}<button class="${custom&&!t.id?'':'primary'}">${launch?'保存并登录':'保存任务'}</button>${custom&&!t.id?'<button class="primary" value="login">保存并登录</button>':''}</footer>
   </form>`,'editor')
