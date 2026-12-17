@@ -28,7 +28,8 @@ const paths={
 }
 const icon=k=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'
 const logo='<div class="logo"><img src="/icon.svg" alt="">Punchy</div>'
-const label={paused:'已暂停',expired:'已到期',done:'已完成',success:'打卡成功',already:'已打卡',pending:'待执行',scheduled:'等待中',running:'执行中',login:'需登录',failed:'失败',unknown:'需核对',ready:'可执行',configured:'仅检测到配置',open:'登录中',dry:'检查中'}
+const label={paused:'已暂停',expired:'已到期',done:'已完成',success:'打卡成功',already:'已打卡',pending:'待执行',scheduled:'等待中',running:'执行中',verifying:'自动核对中',login:'需登录',failed:'失败',unknown:'需核对',ready:'可执行',configured:'仅检测到配置',open:'登录中',dry:'检查中'}
+const checkTime=entry=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(entry.verifyAt)
 const badge=status=>`<span class="badge ${status}">${label[status]||'未知'}</span>`
 const action=(key,title,glyph='',cls='',extra='')=>`<button type="button" data-action="${key}" class="${cls}" ${extra}>${glyph?icon(glyph):''}${title}</button>`
 const mini=(key,title,glyph,extra='')=>action(key,'',glyph,'mini',`aria-label="${title}" title="${title}" ${extra}`)
@@ -61,6 +62,7 @@ function windows(times,jitter) {
   return starts.map(time=>limit?`${time}–${format(minutes(time)+limit)}`:time)
 }
 function taskHint(t,r) {
+  if(t.plan.status==='verifying')return '<p class="hint">正在核对今天的 115 报名，无需重复点击。'+(t.last.enableOnSuccess?'确认后将启用自动打卡。':'')+'</p>'
   if(needsToken(t))return '<p class="warning">请在编辑中填入刷新令牌，保存后即可检查授权配置。</p>'
   if(t.dciChanged)return '<p class="warning">登录信息已变化，任务已自动暂停。请先核对账号。</p>'
   if(attention(t.plan.status))return '<p class="warning">'+esc(t.last.message)+(t.hasCredential&&t.enabled&&t.last.status==='login'?' 请先暂停任务再更新登录信息。':'')+'</p>'
@@ -126,13 +128,14 @@ function rows(){
   const any=state.tasks.length
   $('#rows').innerHTML=tasks.map(card).join('') || `<div class="empty panel">${icon('list')}<h3>${any?'没有符合条件的任务':'还没有打卡任务'}</h3>${any?action('reset','清除筛选'):action('new','新建任务','plus','primary')}</div>`
 }
-const canStart=t=>t.watchable&&!t.enabled&&!t.plan.done&&t.plan.day>=t.start&&(!t.end||t.plan.day<=t.end)
+const canStart=t=>t.watchable&&!t.enabled&&!t.plan.done&&t.plan.status!=='verifying'&&t.plan.day>=t.start&&(!t.end||t.plan.day<=t.end)
 function card(t){
   const p=t.plan, active=state.busy?.id===t.id, session=active&&state.own
-  const status=active?(state.busy.mode==='open'?'open':state.busy.mode==='dry'?'dry':'running'):p.status
+  const verifying=p.status==='verifying'
+  const status=active&&!verifying?(state.busy.mode==='open'?'open':state.busy.mode==='dry'?'dry':'running'):p.status
   const r=state.history.find(x=>x.id===t.id)
   const next=p.next?(p.due?'即将执行':(p.next.slice(0,10)===p.day?'今天':p.next.slice(0,10))+' '+p.next.slice(-5)):'—'
-  const disabled=state.busy||needsToken(t)?'disabled':''
+  const disabled=state.busy||verifying||needsToken(t)?'disabled':''
   const intervals=windows(t.times,t.jitter??30)
   const heading=`${siteMark(t.kind,t.name)}<div class="name"><h2>${esc(t.name)}</h2><span>${esc(new URL(t.url).hostname)}</span></div>`
   const tools=action('history','记录','log','plain')+action('edit','编辑','edit','plain',active?'disabled':'')+'<i></i>'
@@ -143,25 +146,25 @@ function card(t){
   const loginTitle=session?'返回登录窗口':t.hasCredential?'重新登录':'登录网站'
   return `<article class="panel task" data-id="${t.id}">
     <div class="line">${heading}
-    ${badge(status)}<button type="button" class="switch" role="switch" aria-checked="${t.enabled}" aria-label="${t.enabled?'暂停':'启用'}任务" data-action="toggle" ${active||(!t.enabled&&needsToken(t))?'disabled':''}></button></div>
+    ${badge(status)}<button type="button" class="switch" role="switch" aria-checked="${t.enabled}" aria-label="${t.enabled?'暂停':'启用'}任务" data-action="toggle" ${active||(!t.enabled&&(verifying||needsToken(t)))?'disabled':''}></button></div>
     <div class="details">
       <div><span>${icon('clock')}执行时间</span><strong>${t.days.length===7?'每天':'周'+t.days.map(d=>week[d-1]).join('、')} ${esc(intervals[0])}${t.times.length>1?' <small>+'+(t.times.length-1)+' 次重试</small>':''}</strong>
         ${p.today&&t.jitter?'<small>今日计划 '+esc(p.actualTimes.join('、'))+'</small>':''}</div>
       <div><span>${icon('calendar')}截止日期</span><strong>${t.end||'长期'}</strong></div>
-      <div><span>${icon('arrow')}下次执行</span><strong>${next}</strong>
+      <div><span>${icon('arrow')}${verifying?'下次核对':'下次执行'}</span><strong>${verifying?(active?'正在读取报名状态':checkTime(t.last)+' 北京时间'):next}</strong>
         ${t.watchable&&!active&&p.next?.startsWith(p.day+' ')?action('watchNext','观看定时打卡','inspect','plain next-slot'):''}</div>
       <div><span>${icon('log')}最近记录</span><strong>${r?esc((r.day===p.day?'今天':r.day.slice(5))+' '+r.time+' · '+label[r.status]):'暂无记录'}</strong></div>
     </div>
     ${taskHint(t,r)}
     <div class="actions">${tools}
     ${refreshesToken(t)?'':action('open',loginTitle,'browser','',session?'':t.hasCredential&&t.enabled?'disabled title="请先暂停任务再重新登录"':disabled)}${action('dry','检查状态','inspect','',disabled)}
-    ${action('run','立即执行','play','tint',disabled||p.done||p.day<t.start||t.end&&p.day>t.end?'disabled':'')}</div>
+    ${verifying&&!t.enabled?action('cancelCheck','停止核对','','',active?'disabled':''):action('run','立即执行','play','tint',disabled||p.done||p.day<t.start||t.end&&p.day>t.end?'disabled':'')}</div>
   </article>`
 }
 function historyView(v){
   const items=state.history.filter(r=>!historyId||historyId===r.id)
   v.innerHTML=`<div class="heading"><h1>执行记录</h1><select id="history" aria-label="筛选任务"><option value="">全部任务</option>${state.tasks.map(t=>`<option value="${t.id}" ${t.id===historyId?'selected':''}>${esc(t.name)}</option>`).join('')}</select></div>
-    <div class="panel logs">${items.slice(0,historyLimit).map(r=>`<div class="event"><div><b>${esc(r.name)}</b><p>${r.day} ${r.time} · ${esc(r.zone)}</p></div>${badge(r.status)}<span>${({dry:'状态检查',manual:'手动执行',auto:'自动执行'})[r.trigger]}</span><div>${esc(r.message)}</div></div>`).join('')||'<div class="empty">暂无执行记录</div>'}</div>
+    <div class="panel logs">${items.slice(0,historyLimit).map(r=>`<div class="event"><div><b>${esc(r.name)}</b><p>${r.day} ${r.time} · ${esc(r.zone)}</p></div>${badge(r.status)}<span>${({dry:'状态检查',manual:'手动执行',auto:'自动执行',verify:'自动核对'})[r.trigger]}</span><div>${esc(r.message)}</div></div>`).join('')||'<div class="empty">暂无执行记录</div>'}</div>
     <p>保留最近 500 条记录。${items.length>historyLimit?action('more','加载更多'):''}</p>`
   $('#history').onchange=e=>{historyId=e.target.value;historyView(v)}
 }
@@ -564,16 +567,17 @@ function showWindows(){
 async function refresh(auto=false) {
   const id=++refreshId
   const data=await api('state')
-  if(id!==refreshId||auto&&(modal.open||tab==='settings'||document.activeElement?.matches('input,select,button:active')))return
+  if(id!==refreshId||auto&&((modal.open&&!watching?.follow)||tab==='settings'||document.activeElement?.matches('input,select,button:active')))return
   if(auto && $('.system .online')?.textContent!=='连接中断' && JSON.stringify([data.tasks,data.pinned,data.busy,data.notice,data.bark,data.digest,data.settings,data.now,data.history[0]])===JSON.stringify([state.tasks,state.pinned,state.busy,state.notice,state.bark,state.digest,state.settings,state.now,state.history[0]]))return
   state=data;render()
+  watching?.follow?.()
 }
 async function run(t,dry){
   if(!dry&&t.watchable)return watch(t,'watch')
   const prompt=dry?(refreshesToken(t)?'仅检查本地令牌，不会刷新授权。':'正在检查页面，不会点击任务按钮。'):'正在执行并核对结果…'
   show(dry?'检查状态':'正在执行',`<div class="block"><h3>${esc(t.name)}</h3><p class="working" data-id="${t.id}">${prompt}</p></div>`)
   const r=await api('run',{id:t.id,dry,dciConsent:!dry&&refreshesToken(t)})
-  if(modal.open && $('.working')?.dataset.id===t.id) show(dry?'检查结果':'执行结果',`<section class="block"><h3>${esc(t.name)}　${badge(r.status)}</h3><p>${esc(r.message)}</p>${dry&&!refreshesToken(t)?'<p>检查不点击打卡按钮，不计入今日完成次数。访问网页本身可能更新登录状态。</p>':''}</section><footer><i></i>${action('close','知道了','','primary')}</footer>`)
+  if(modal.open && $('.working')?.dataset.id===t.id) show(dry?'检查结果':'执行结果',`<section class="block"><h3>${esc(t.name)}　${badge(r.status)}</h3><p>${esc(r.message)}</p>${dry&&!refreshesToken(t)?'<p>检查不会点击打卡按钮。访问网页本身可能更新登录状态。</p>':''}</section><footer><i></i>${action('close','知道了','','primary')}</footer>`)
   else note(r.message)
   await refresh()
 }
@@ -589,14 +593,32 @@ async function watch(t,route){
   const log=$('#stages'),outcome=$('#outcome'),hint=$('#planHint')
   const viewer=watching=watchExecution(t,route,log,outcome,()=>{$('#runStatus').innerHTML=badge('running')})
   try{
-    const {entry,enabled,next}=await viewer.result
+    const result=await viewer.result
     if(viewer!==watching)return
-    $('#runStatus').innerHTML=badge(entry.status)
-    outcome.textContent=entry.message
-    hint.textContent=enabled?'自动打卡已启用。'+(next?'下次执行 '+next:'暂无下一次计划。'):
-      enable?'未启用自动打卡，请核对网站状态。':'任务仍处于暂停状态。'
-    const offer=!enabled&&!enable&&['success','already'].includes(entry.status)
-    $('.watch footer').innerHTML=`<i></i>${action('close','知道了','',offer?'':'primary')}${offer?action('activate','启用自动打卡','clock','primary','data-id="'+t.id+'"'):''}`
+    const display=({entry,enabled,next})=>{
+      $('#runStatus').innerHTML=badge(entry.status)
+      outcome.textContent=entry.message
+      if(entry.status==='verifying'){
+        hint.textContent='关闭窗口后仍会自动核对。'+(enable?'确认后将启用自动打卡。':'')
+        $('.watch footer').innerHTML='<i></i>'+action('close','后台核对','','primary')
+        return
+      }
+      viewer.follow=null
+      hint.textContent=enabled?'自动打卡已启用。'+(next?'下次执行 '+next:'暂无下一次计划。'):
+        enable?'未启用自动打卡，请核对网站状态。':'任务仍处于暂停状态。'
+      const offer=!enabled&&!enable&&['success','already'].includes(entry.status)
+      $('.watch footer').innerHTML=`<i></i>${action('close','知道了','',offer?'':'primary')}${offer?action('activate','启用自动打卡','clock','primary','data-id="'+t.id+'"'):''}`
+    }
+    display(result)
+    if(result.entry.status==='verifying')viewer.follow=()=>{
+      const task=current(t.id)
+      if(task?.last?.day!==result.entry.day){
+        viewer.follow=null
+        closeModal()
+        return
+      }
+      display({entry:task.last,enabled:task.enabled,next:task.plan.next})
+    }
   }catch(err){
     if(viewer!==watching)return
     $('#runStatus').textContent='未确认'
@@ -725,6 +747,7 @@ document.addEventListener('click',async e=>{
       case 'delete':if(confirm('删除任务及其登录状态和执行记录？此操作无法撤销。')){
         await api('delete',{id:draft.id});modal.close();await refresh()
       }break
+      case 'cancelCheck':await api('toggle',{id,enabled:false});await refresh();break
       case 'toggle':
         if(!t.enabled && t.end && t.end<t.plan.day)throw Error('截止日期已过，请编辑任务')
         if(!t.enabled&&!confirm('启用「'+t.name+'」？若今天的执行时间已过，将立即补跑一次。请确认目标网站允许自动操作。'+
@@ -781,7 +804,7 @@ document.addEventListener('click',async e=>{
 async function init(){
   await refresh()
   setInterval(()=>{
-    if(state&&!modal.open&&tab!=='settings'&&!document.hidden)refresh(true).catch(()=>{const el=$('.system .online');if(el)el.textContent='连接中断'})
+    if(state&&(!modal.open||watching?.follow)&&tab!=='settings'&&!document.hidden)refresh(true).catch(()=>{const el=$('.system .online');if(el)el.textContent='连接中断'})
   },6000)
 }
 init().catch(()=>{app.textContent='无法连接 Punchy，请检查服务状态并使用局域网 IP 直接访问。'})

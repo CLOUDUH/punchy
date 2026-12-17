@@ -181,6 +181,16 @@ const normalize = s=>s.replace(/\s+/g,'')
 const only = async loc=>await loc.count() === 1 && await loc.isEnabled()
 const dailyButton = page=>page.locator('footer[aria-label="报名操作"] button[type="button"][class*="DailyLuckActivity_signup_control__"]:visible')
 
+// Keep only a category for a blocking notice that may disappear on navigation.
+// A receipt, a toast or other members' activity is never proof of enrolment.
+async function signupIssue(page){
+  if(new URL(page.url()).origin!=='https://115.com')return
+  const notices=await page.locator('[class*="DailyLuckActivity_notice__"]:visible, [class*="DailyLuckActivity_signup_guide__"]:visible, dialog:visible, [role="alert"]:visible').allInnerTexts()
+  const text=normalize(notices.join(' '))
+  if(/登录已失效|请先登录|登录后|取消验证|验证已超时|验证未通过|验证码加载失败|验证已失效|请重新验证|安全验证/.test(text))return 'login'
+  if(/先领.{0,8}空间|请先领取.{0,8}空间/.test(text))return 'space'
+}
+
 // An observer only gets an isolated button / completion label. Never fall back
 // to a viewport capture or expose a locator, its attributes, or the page URL.
 async function preview(target) {
@@ -311,9 +321,9 @@ async function inspect(page,task,day,step) {
 }
 
 // Wait for client-side rendering. Require a stable first actionable state.
-async function observe(page,task,day,{step,verify=false,timeout=task.kind==='115'?16000:8000,settle=0}={}) {
+async function observe(page,task,day,{step,verify=false,timeout=task.kind==='115'?16000:8000,settle=0,progress}={}) {
   const end = performance.now()+timeout
-  let firstReady,blockedAt,blocked
+  let firstReady,firstTick,firstConfirmed,blockedAt,blocked
   do {
     // A redirect after submission can replace the document during a read.
     // Retry only the read-only verification in the original timeout window.
@@ -322,17 +332,33 @@ async function observe(page,task,day,{step,verify=false,timeout=task.kind==='115
     catch(err){
       if(!verify || page.isClosed() || !/Execution context was destroyed|because of a navigation/i.test(err.message))throw err
     }
-    if (state?.status === 'already') return state
+    if (progress && !progress.issue)progress.issue=await signupIssue(page).catch(()=>undefined)
+    if (state?.status === 'already') {
+      if (!verify || task.kind!=='115') return state
+      // Wait for the account and enrollment markers to settle after navigation.
+      firstConfirmed ??= performance.now()
+      if (performance.now()-firstConfirmed>=500) return state
+    } else firstConfirmed=undefined
     if (state?.status === 'login' || (!verify && state?.status === 'failed')) {
-      if (task.kind!=='115' || verify) return state
+      if (task.kind!=='115') return state
       // 115 may briefly render its guest banner or yesterday's date before
-      // resolving the account and period. Never click during this interval.
+      // resolving the account and period. Verification can wait its full window.
       if (blocked?.message!==state.message) {blocked=state;blockedAt=performance.now()}
-      if (performance.now()-blockedAt>=2000) return state
+      if (!verify && performance.now()-blockedAt>=2000) return state
     } else blocked=undefined
-    if (!verify && state?.status === 'ready') {
+    if (state?.status === 'ready') {
       firstReady ??= performance.now()
-      if (performance.now()-firstReady >= settle) {
+      if (!verify && task.kind==='115') {
+        // The server-rendered button may look actionable before hydration.
+        // When this layout has a countdown, wait for the site to update it.
+        const ticks=await page.locator('[class*="DailyLuckActivity_digits__"][role="timer"]:visible').allInnerTexts()
+        if (ticks.length===1) firstTick ??= ticks[0]
+        if (firstTick!==undefined && (ticks.length!==1 || ticks[0]===firstTick)) {
+          await delay(250)
+          continue
+        }
+      }
+      if (!verify && performance.now()-firstReady >= settle) {
         if (task.kind!=='115') return state
         // The narrow layout puts the footer inside nested scrolling panels.
         // Trial checks visibility and actionability without dispatching a click.
@@ -340,9 +366,13 @@ async function observe(page,task,day,{step,verify=false,timeout=task.kind==='115
         catch {return result('failed','115 报名按钮已变化或被遮挡，未点击')}
         return await inspect(page,task,day,step) || result('failed','115 报名区已变化，未点击')
       }
-    } else firstReady = undefined
+    } else firstReady=firstTick=undefined
     await delay(250)
   } while (performance.now()<end)
+  // The signup button can precede a delayed success response. Only report
+  // that it is still present after the full read-only observation window.
+  if (verify && task.kind==='115' && firstReady!==undefined && performance.now()-firstReady>=1000) return ready
+  if (firstTick!==undefined) return result('failed','115 开奖倒计时尚未更新，活动页可能未加载完成，未点击')
   return blocked || result('failed',task.kind==='115'
     ? '未找到唯一的 115 当日报名区，请在登录窗口检查活动页是否已加载'
     : '未找到唯一可用的目标，请检查登录、页面范围和步骤')
@@ -395,13 +425,14 @@ export async function executeSteps(page,task,dry,day,progress,today,afterClick) 
   }
   if (!progress.clicked) return result('failed','请添加一个点击步骤')
   const confirmed = result('success',daily ? '刷新后已确认当日 115 报名' : '已点击并确认成功标记')
-  const initial = await observe(page,task,day,{verify:true,timeout:5000})
+  const initial = await observe(page,task,day,{verify:true,timeout:5000,progress:daily?progress:null})
   if (today() !== day) return unknown
   if (!daily && initial.status === 'already') return confirmed
+  const unconfirmed=progress.issue?{...unknown,issue:progress.issue}:unknown
   // Revisit using a GET; reloading a POST response can resubmit a form.
-  if (await visit(page,task.url)) return unknown
+  if (await visit(page,task.url)) return unconfirmed
   const verified = await observe(page,task,day,{verify:true})
-  return today() === day && verified.status === 'already' ? confirmed : unknown
+  return today() === day && verified.status === 'already' ? confirmed : unconfirmed
 }
 
 export class Engine {
@@ -453,19 +484,27 @@ export class Engine {
       throw err
     }
   }
-  async run(task,{dry=false,day,dciState,onStage}={}) {
+  async run(task,{dry=false,day,dciState,onStage,verifyOnly=false}={}) {
+    if (verifyOnly && (task.kind!=='115' || dciState || !day)) return result('failed','仅支持按报名日期核对 115 任务')
     const progress = { clicked:false }
     let outcome
     try {
       const builtin=Object.hasOwn(sites,task.kind)
       const today = ()=>local(builtin || task.kind==='115' ? 'Asia/Shanghai' : task.zone || 'Asia/Shanghai',this.now()).day
       day ||= today()
+      if (verifyOnly && day!==today()) return result('unknown','报名日期已切换，未核对')
       // Retired membership service: check the public page without resuming
       // or overwriting a login profile left by a previous release.
       const retired=task.kind==='iqiyi'
       if(retired){dry=true;dciState=undefined}
       outcome=await this.open(task,{automatic:true,dciState,fresh:retired})
-      if(!outcome){
+      if (!outcome && verifyOnly) {
+        // Fresh GET with the task's saved profile. Never enter the action runner,
+        // even when the free signup button is visible or dry was omitted.
+        const state=await observe(this.context.pages()[0],task,day,{verify:true,timeout:8000})
+        outcome=today()===day && ['already','login','ready'].includes(state.status)
+          ? state : result('unknown','未能确认当日 115 报名结果，未点击')
+      } else if (!outcome) {
         const page=this.context.pages()[0]
         if (!dry && !dciState && typeof onStage==='function' && ['115','custom','v2ex','fnos'].includes(task.kind)) {
           progress.report = observer(onStage)
@@ -485,7 +524,7 @@ export class Engine {
     } catch {
       outcome = progress.clicked ? unknown : result('failed','未完成页面检查，请检查网络、登录和操作规则')
     } finally {
-      try { await this.close() }
+      try { await this.close({discard:verifyOnly}) }
       catch { outcome = progress.clicked ? unknown : result('failed','保存登录状态失败，请检查数据卷和写入权限') }
     }
     return outcome

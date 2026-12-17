@@ -43,13 +43,13 @@ export function report(data,day=local(home).day,now=new Date()) {
       total++
       const item=t.last?.day===date?t.last:date<current?
         data.history.find(x=>x.id===t.id && x.day===date && x.trigger!=='dry'):null
-      if(item?.status==='running')continue
+      if(['running','verifying'].includes(item?.status))continue
       if(!item){
         if(date<current)rows.push({name:t.name,status:'failed',message:'已错过执行日期'})
         continue
       }
       if(!Object.hasOwn(labels,item.status))continue
-      if(['failed','login'].includes(item.status) && date>=current && item.time<times.at(-1))continue
+      if(item.trigger!=='verify' && ['failed','login'].includes(item.status) && date>=current && item.time<times.at(-1))continue
       rows.push({name:t.name,status:item.status,message:item.message})
     }
   }

@@ -1,7 +1,10 @@
 import {test,before,after} from 'node:test'
 import assert from 'node:assert/strict'
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {chromium} from 'playwright-core'
-import {executeSteps,executablePath} from '../engine.mjs'
+import {Engine,executeSteps,executablePath} from '../engine.mjs'
 import {preset} from '../model.mjs'
 
 const day='2026-12-17'
@@ -46,7 +49,7 @@ const markup=`<!doctype html><style>strong,small,span{display:block}</style>
     })
   </script>`
 
-async function fixture(t){
+async function fixture(t,extra=''){
   const task=preset()
   const page=await browser.newPage({viewport:{width:390,height:620},serviceWorkers:'block'})
   t.after(()=>page.close())
@@ -54,7 +57,7 @@ async function fixture(t){
   await page.route('**/*',route=>{
     if(route.request().url()!==task.url || route.request().method()!=='GET')return route.abort()
     loads++
-    return route.fulfill({contentType:'text/html; charset=utf-8',body:markup})
+    return route.fulfill({contentType:'text/html; charset=utf-8',body:markup+extra})
   })
   await page.goto(task.url)
   return {page,task,loads:()=>loads,clicks:()=>page.evaluate(()=>localStorage.clicks||''),
@@ -85,6 +88,36 @@ test('115 accepts a configured primary label after the stale date updates',async
   })
   assert.deepEqual(await run(true),{status:'ready',clicked:false})
   assert.equal(await clicks(),'')
+})
+
+test('115 post-click GET waits for a transient guest banner to disappear',async t=>{
+  const {run,loads,clicks}=await fixture(t,`<script>
+    if(localStorage.enrolled){
+      const banner=document.querySelector('#banner')
+      banner.innerText='登录查看'
+      setTimeout(()=>{banner.innerText='查看领取记录'},500)
+    }
+  </script>`)
+  assert.deepEqual(await run(),{status:'success',clicked:true})
+  assert.equal(loads(),2)
+  assert.equal(await clicks(),'daily;')
+})
+
+test('115 waits for a visible countdown to update before clicking the server-rendered button',async t=>{
+  const {page,run,clicks}=await fixture(t,`<script>
+    const clock=document.createElement('div')
+    clock.className='DailyLuckActivity_digits__a'
+    clock.setAttribute('role','timer')
+    clock.innerText='01时40分48秒'
+    document.querySelector('#date').after(clock)
+    document.addEventListener('click',()=>{
+      if(clock.innerText.endsWith('48秒'))localStorage.early='1'
+    },true)
+    setTimeout(()=>{clock.innerText='01时40分47秒'},2400)
+  </script>`)
+  assert.deepEqual(await run(),{status:'success',clicked:true})
+  assert.equal(await clicks(),'daily;')
+  assert.equal(await page.evaluate(()=>localStorage.early),undefined)
 })
 
 test('115 guest banner wins over the same visible enrollment button',async t=>{
@@ -127,4 +160,101 @@ test('115 rechecks the full subtitle after preview, even if the accessible name 
     assert.deepEqual(result,{status:'failed',clicked:false},offer)
     assert.equal(await clicks(),'')
   }
+})
+
+test('115 remembers a transient verification notice without treating a dialog as proof',async t=>{
+  const {page,task,clicks}=await fixture(t,`<script>
+    daily.onclick=e=>{
+      e.stopPropagation()
+      localStorage.clicks='daily;'
+      const banner=document.querySelector('#banner')
+      banner.innerHTML='<div class="DailyLuckActivity_notice__a">验证未通过，请重新验证。</div>'
+      setTimeout(()=>banner.replaceChildren(),2000)
+    }
+  </script>`)
+  const result=await executeSteps(page,task,false,day,{clicked:false},()=>day)
+  assert.equal(result.status,'unknown')
+  assert.equal(result.issue,'login')
+  assert.equal(await clicks(),'daily;')
+})
+
+async function lookupFixture(t,script){
+  const task=preset()
+  const dir=await mkdtemp(join(tmpdir(),'punchy-verify-'))
+  const profile=join(dir,'profiles',task.id+'.json')
+  await mkdir(join(dir,'profiles'))
+  const saved=JSON.stringify({cookies:[],origins:[{origin:'https://115.com',localStorage:[{name:'fixture',value:'yes'}]}]})
+  await writeFile(profile,saved)
+  const requests=[],events=[]
+  const engine=new Engine(dir,{
+    now:()=>new Date(day+'T12:00:00+08:00'),resolve:async()=>undefined,
+    setup:async context=>{
+      context.on('console',msg=>{if(['click','scroll'].includes(msg.text()))events.push(msg.text())})
+      await context.route('**/*',route=>{
+        const req=route.request()
+        if(req.url()!==task.url)return route.abort()
+        requests.push(req.method())
+        return route.fulfill({contentType:'text/html; charset=utf-8',body:markup+`<script>
+          // A trial click scrolls this offscreen footer even without firing click.
+          document.addEventListener('scroll',()=>console.log('scroll'),true)
+          document.addEventListener('click',()=>console.log('click'),true)
+          const banner=document.querySelector('#banner')
+          if(localStorage.fixture==='yes'){
+            localStorage.clear()
+            ${script}
+          }
+        </script>`})
+      })
+    }
+  })
+  t.after(async()=>{await engine.shutdown();await rm(dir,{recursive:true,force:true})})
+  const check=async(options={})=>{
+    const state=await engine.run(task,{day,verifyOnly:true,dry:true,onStage:e=>events.push(e.stage),...options})
+    assert.deepEqual(events,[])
+    assert.equal(await readFile(profile,'utf8'),saved)
+    return state.status
+  }
+  return {engine,task,check,requests}
+}
+
+test('115 read-only lookup resumes the profile and waits through guest and ready states for proof',async t=>{
+  const {check,requests}=await lookupFixture(t,`
+    banner.innerText='登录查看'
+    setTimeout(()=>{banner.innerText='查看领取记录'},500)
+    setTimeout(done,2300)
+  `)
+  assert.equal(await check(),'already')
+  assert.deepEqual(requests,['GET'])
+})
+
+test('115 lookup reports a persistent signup button without clicking, trial scrolling or overwriting profile',async t=>{
+  const {check,requests}=await lookupFixture(t,'')
+  assert.equal(await check({dry:false}),'ready')
+  assert.deepEqual(requests,['GET'])
+})
+
+test('115 lookup ignores other signups, mismatched dates and incomplete evidence without trial clicks',async t=>{
+  const {check,requests}=await lookupFixture(t,`
+    document.querySelector('#outside').innerText='已报名好运天天见'
+    setTimeout(()=>{
+      document.querySelector('#date').innerText='2026年12月16日(周三)'
+      done()
+    },1800)
+    setTimeout(()=>{
+      document.querySelector('h2 + span').innerText=''
+      document.querySelector('#date').innerText='2026年12月17日(周四)'
+    },3500)
+  `)
+  assert.equal(await check(),'unknown')
+  assert.deepEqual(requests,['GET'])
+})
+
+test('115 lookup rejects other sites and expired days, including midnight during a lookup',async t=>{
+  const {engine,task,check,requests}=await lookupFixture(t,'done()')
+  assert.equal((await engine.run({...task,kind:'custom'},{day,verifyOnly:true})).status,'failed')
+  assert.equal(await check({day:'2026-12-16'}),'unknown')
+  assert.deepEqual(requests,[])
+  engine.now=()=>new Date(requests.length?'2026-12-18T00:00:01+08:00':'2026-12-17T23:59:59+08:00')
+  assert.equal(await check(),'unknown')
+  assert.deepEqual(requests,['GET'])
 })

@@ -110,3 +110,44 @@ test('browser login once, first run, next scheduled run after restart and unatte
   assert.doesNotMatch(db,/local-test|blob:|\/9j\//)
   assert.deepEqual(errors,[])
 })
+
+test('115 watcher and dashboard follow a delayed confirmation without another submission',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-17T07:15:00+08:00')})
+  const dir=await mkdtemp(join(tmpdir(),'punchy-verify-view-'))
+  const calls=[]
+  const app=createApp(dir,{
+    async run(task,options){
+      calls.push([options.dry,!!options.verifyOnly])
+      return {status:options.verifyOnly?'already':'unknown',message:'fixture'}
+    },
+    async shutdown(){}
+  },undefined,{dciPath:join(dir,'empty')})
+  let browser
+  t.after(async()=>{
+    await browser?.close()
+    await app.stop()
+    await rm(dir,{recursive:true,force:true})
+  })
+  app.server.listen(0,'127.0.0.1')
+  await once(app.server,'listening')
+  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'})
+  const page=await browser.newPage({viewport:{width:390,height:800}})
+  page.on('dialog',dialog=>dialog.accept())
+  await page.goto('http://127.0.0.1:'+app.server.address().port)
+  const task=page.locator('.task').filter({hasText:'好运天天见'})
+  await task.locator('[data-action=toggle]').click()
+  await task.locator('[aria-checked=true]').waitFor()
+  await task.locator('[data-action=run]').click()
+  await page.locator('#runStatus .verifying').waitFor()
+  await task.locator('.verifying').waitFor()
+  assert.match(await task.innerText(),/下次核对/)
+  assert.ok(await task.locator('[data-action=run]').isDisabled())
+  t.mock.timers.tick(30000)
+  await app.tick()
+  await page.locator('#runStatus .already').waitFor({timeout:18000})
+  assert.match(await page.locator('#outcome').innerText(),/自动核对已确认/)
+  await page.getByRole('button',{name:'知道了'}).click()
+  await task.locator('.done').waitFor()
+  assert.ok(await task.locator('[data-action=run]').isDisabled())
+  assert.deepEqual(calls,[[false,false],[true,true]])
+})

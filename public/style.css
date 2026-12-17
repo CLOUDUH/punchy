@@ -97,7 +97,7 @@ main.wrap{padding:32px 0 80px}
 .badge.done,.badge.already,.badge.success,.badge.ready{background:#e3f7ec;color:#147551}
 .badge.failed,.badge.unknown{background:#fff0ec;color:var(--red)}
 .badge.login{background:#fff4e6;color:#ab611d}
-.badge.pending,.badge.running,.badge.dry,.badge.open{background:#eaf2ff;color:#3266b6}
+.badge.pending,.badge.running,.badge.verifying,.badge.dry,.badge.open{background:#eaf2ff;color:#3266b6}
 button.switch{padding:0;width:41px;height:24px;background:#bdcaca;border:0;border-radius:20px;justify-content:flex-start}
 button.switch:before{content:'';border-radius:50%;margin-left:3px;background:#fff;box-shadow:0 1px 4px #193b3540;width:18px;height:18px}
 button.switch:not(:disabled):hover{background:#9fb3b0}
